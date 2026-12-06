@@ -2975,6 +2975,44 @@
      ============================================ */
   var last = 0;
 
+  function drawTrailMask(x, y, radius, innerRatio) {
+    if (radius <= 0 || x + radius < 0 || x - radius > W || y + radius < 0 || y - radius > H) return;
+    var edge = ctx0.createRadialGradient(x, y, radius * innerRatio, x, y, radius);
+    edge.addColorStop(0, "#fff");
+    edge.addColorStop(1, "rgba(255,255,255,0)");
+    ctx0.fillStyle = edge;
+    ctx0.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+  }
+
+  function limitTrailHistory(nowS) {
+    // 主画布此时尚未绘制环境，可以暂时用来给旧拖尾做柔边遮罩。
+    ctx0.save();
+    ctx0.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+    ctx0.globalCompositeOperation = "source-over";
+    var shortSide = Math.min(W, H);
+    if (ember.alpha >= .01) {
+      var pos = emberPos();
+      drawTrailMask(pos.x, pos.y + Math.sin(nowS * .6) * H * .002, shortSide * .092, .64);
+    }
+    for (var i = 0; i < spirits.length; i++) {
+      var s = spirits[i];
+      if (scene === SCENE.ASCEND && s.ascendAlpha <= .001) continue;
+      var wake = clamp(s.bornT / .9, 0, 1);
+      var pop = 1 + Math.sin(wake * Math.PI) * .45;
+      var stretch = 1.38 + (scene === SCENE.ASCEND ? (s.ascendStretch || 0) * .9 : 0);
+      var radius = shortSide * .0032 * s.size * pop * (12 + s.flash * 1.2) * stretch;
+      drawTrailMask(s.x, s.y, radius, .66);
+    }
+    if (P2.lure) drawTrailMask(P2.lure.x, P2.lure.y, shortSide * .068, .72);
+    ctx0.restore();
+
+    tctx.save();
+    tctx.globalCompositeOperation = "destination-in";
+    tctx.drawImage(canvas, 0, 0, canvas.width / dpr, canvas.height / dpr);
+    tctx.restore();
+    ctx0.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+  }
+
   function tick(now) {
     var dt = Math.min((now - last) / 1000, 0.05) * TIME_SCALE;
     last = now;
@@ -2994,9 +3032,7 @@
 
     updateEmberLife(dt);   // 火种生命周期：缩小成灯芯 / 掌晕跟手与归中
 
-    /* 渲染管线：主画布每帧清屏（环境层锐利、无残影），发光体画在离屏拖尾层
-       （黑底 + 低透明黑覆盖衰减成光带 + 随流速横向偏移），最后 'lighter' 合成。
-       背景粒子与环境不再参与拖尾累积 —— 消除雨丝残痕与灰雾。 */
+    // 保留原有的发光累积和衰减，只软裁远离角色的旧光晕。
     if (trailMode) {
       var shift = scene===SCENE.ASCEND?P4.frameShift:scene === SCENE.BLOOM ? P3.frameShift : scene === SCENE.HERD ? P2.frameShift : { x: 0, y: 0 };
       if (Math.abs(shift.x) + Math.abs(shift.y) > .01) {
@@ -3004,6 +3040,7 @@
       }
       tctx.fillStyle = scene===SCENE.ASCEND?'rgba(0,0,0,.11)':"rgba(0, 0, 0, 0.14)";
       tctx.fillRect(0, 0, W, H);
+      if (resonanceFlash <= .01) limitTrailHistory(nowS);
     } else {
       tctx.clearRect(0, 0, W, H);
     }
