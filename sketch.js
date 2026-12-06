@@ -1518,6 +1518,7 @@
   var bloomP5 = null, bloomFx = null, bloomRuntime = null, bloomRuntimeError = null;
   var bloomAudio = null, bloomAudioEnabled = true;
   var BLOOM_CHARGE_SECONDS = 20, BLOOM_DUST_LIMIT = 24, BLOOM_DUST_PER_SPIRIT = 3;
+  var BLOOM_DUST_INTERVAL = .8;
   var BLOOM_SEED_BASE = 3, BLOOM_SEED_INTERVAL = .85;
   var P3_PALETTE = [[79,195,247], [155,126,222], [242,193,78], [106,224,174]];
   function bloomAddColor(a,b) {
@@ -1682,10 +1683,10 @@
       P3.hatch={steps:0,stable:0,elapsed:0,nextSeed:0};
     }
   }
-  function bloomBirth(job) {
-    var position=bloomScreen(job.x,job.y);
+  function bloomBirth(seedIndex) {
+    var seedPos=bloomSeedPosition(seedIndex),position=bloomScreen(seedPos.x,seedPos.y);
     var s=makeSpirit(position.x,position.y,{size:rand(.7,1.3),bright:rand(.8,1.2)});
-    s.wx=job.x+rand(-16,16);s.wy=job.y+rand(-16,16);
+    s.wx=seedPos.x+rand(-16,16);s.wy=seedPos.y+rand(-16,16);
     s.birthX=s.wx;s.birthY=s.wy;s.wvx=rand(-35,35);s.wvy=rand(-35,35);
     s.group=spirits.length%2;s.colorIndex=spirits.length%4;s.sizeGoal=s.size;
     s.bloomColor=P3.mixedColor.slice();s.bloomBornAt=P3.clock;
@@ -1696,7 +1697,7 @@
     P3.birthTimer-=dt;
     while(P3.birthTimer<=0 && P3.births.length){
       var job=P3.births[0];
-      bloomBirth(job);
+      bloomBirth(job.seedIndex);
       job.remaining--;P3.birthTimer+=.16;
       if(job.remaining<=0)P3.births.shift();
     }
@@ -1706,8 +1707,7 @@
   }
   function bloomSeedPosition(index) {
     var a=-Math.PI/2+index*Math.PI*2/3;
-    var origin=P3.fusion||P3.leader;
-    return {x:origin.x+Math.cos(a)*120,y:origin.y+Math.sin(a)*95};
+    return {x:P3.leader.x+Math.cos(a)*120,y:P3.leader.y+Math.sin(a)*95};
   }
   function bloomLightCenter(index) {
     var side=index?1:-1, distance=Math.min(260,bloomBounds().x*.6);
@@ -1720,12 +1720,16 @@
     c.forEach(function(t){if(t.n){t.x/=t.n;t.y/=t.n;t.vx/=t.n;t.vy/=t.n;}});return c;
   }
   function updateBloomInput(dt) {
-    if(P3.beat>=3 || P3.merging || P3.fusion || dt<=0)return;
+    if(P3.beat===4 || P3.merging || dt<=0)return;
     // 分群以进入这一拍后的掌心位置为起点，避免宽屏需要大幅横扫。
     if(P3.beat===2&&!P3.splitAnchor)P3.splitAnchor={x:hand.cursor.x/W,y:hand.cursor.y/H};
     var b=bloomBounds(),wx=P3.camera.x+(hand.cursor.x-W/2)/p2Unit();
     var wy=P3.camera.y+(hand.cursor.y-H*.47)/p2Unit();
     wx=clamp(wx,900-b.x,900+b.x);wy=clamp(wy,560-b.y,560+b.y*.8);
+    var follow=1-Math.exp(-dt*4);
+    P3.leader.x+=(wx-P3.leader.x)*follow;
+    P3.leader.y+=(wy-P3.leader.y)*follow;
+    if(P3.beat===3 || P3.fusion)return;
     var previous=P3.inputLast;
     if(previous){
       var speed=clamp(Math.hypot(wx-previous.x,wy-previous.y)/dt,0,1000);
@@ -1736,8 +1740,6 @@
         P3.returnPeak=Math.max(P3.returnPeak,P3.inputSpeed);
     }
     P3.inputLast={x:wx,y:wy,sx:hand.cursor.x/W};
-    P3.leader.x+=(wx-P3.leader.x)*(1-Math.exp(-dt*4));
-    P3.leader.y+=(wy-P3.leader.y)*(1-Math.exp(-dt*4));
     var path=P3.path,prev=path[path.length-1];
     if(!prev || Math.hypot(wx-prev.x,wy-prev.y)>8){
       path.push({x:wx,y:wy,t:P3.clock});
@@ -1851,7 +1853,7 @@
           var pull=g==='Gather'?3.5:2.2;
           d.x+=(eater.wx-d.x)*pull*dt;d.y+=(eater.wy-d.y)*pull*dt;
           if(Math.hypot(eater.wx-d.x,eater.wy-d.y)<19&&P3.eatCooldown<=0){
-            P3.collected++;P3.eatCooldown=.24;P3.pulse=.75;
+            P3.collected++;P3.eatCooldown=BLOOM_DUST_INTERVAL;P3.pulse=.75;
             bloomRing(P3.leader.x,P3.leader.y,P3_PALETTE[0]);bloomSound('dust',P3.collected);
             Object.assign(d,seedBloomDust(true,true));
           }
@@ -1876,7 +1878,7 @@
     seed.mature=true;seed.age=0;seed.progress=1;seed.pulse=1;
     var bonus=Math.floor(P3.collected/BLOOM_DUST_PER_SPIRIT);
     var count=BLOOM_SEED_BASE+Math.floor(bonus/seedCount)+(index<bonus%seedCount?1:0);
-    P3.births.push({remaining:count,x:pos.x,y:pos.y});
+    P3.births.push({remaining:count,seedIndex:index});
     bloomRing(pos.x,pos.y,P3.mixedColor,'seed');bloomSound('seed',index);P3.pulse=1;
   }
   function updateBloomHatch(dt,active,gesture) {
@@ -1941,7 +1943,7 @@
     }
     if(P3.beat===3)updateBloomHatch(dt,active,g);
     updateBloomBirths(dt);
-    if(active&&P3.beat===1&&(P3.chargeTime>=BLOOM_CHARGE_SECONDS||P3.collected>=BLOOM_DUST_LIMIT))setBloomBeat(2);
+    if(active&&P3.beat===1&&P3.chargeTime>=BLOOM_CHARGE_SECONDS)setBloomBeat(2);
     if(P3.beat===3&&P3.hatch.nextSeed===P3.seeds.length&&!P3.births.length){
       P3.complete=true;setBloomBeat(4);P3.pulse=1;
     }
@@ -1962,7 +1964,7 @@
   function updateBloomHud(active) {
     var cue='',progress='';
     if(P3.beat===1){
-      cue='引导火种靠近浅蓝光尘，为种子蓄光；张开手掌可吸得更快';
+      cue=P3.collected>=BLOOM_DUST_LIMIT?'蓄光已满，光群即将开始共鸣':'引导火种靠近浅蓝光尘，为种子蓄光；张开手掌可吸得更快';
       progress='蓄光 '+P3.collected+' / '+BLOOM_DUST_LIMIT+' · 余 '+Math.ceil(Math.max(0,BLOOM_CHARGE_SECONDS-P3.chargeTime))+' 秒';
     }else if(P3.beat===2){
       var lights=P3.startCount<2?'两道光带':'两群微光';
