@@ -2112,11 +2112,12 @@
   var P4_FILES={base:'assets/images/p4_base.webp',far:'assets/images/p4_far.webp',
     mid:'assets/images/p4_mid.webp',front:'assets/images/p4_foreground.webp',surface:'assets/images/p4_surface.webp'};
   var ascentMic={token:0,status:'off',stream:null,context:null,source:null,analyser:null,
-    samples:null,noise:.015,previous:0,lastClap:-10};
+    samples:null,noise:.003,lastClap:-10};
+  var P4_PALM_HOLD=1.05;
 
   function resetPhase4() {
-    P4={beat:0,clock:0,beatClock:0,blend:0,charge:0,chargeBase:null,chargeHold:0,
-      waves:0,armed:false,lowY:0,pushHold:0,cooldown:0,missing:0,lastHandY:null,
+    P4={beat:0,clock:0,beatClock:0,blend:0,charge:0,palm:null,palmAt:-1,hands:[],
+      waves:0,armed:false,cooldown:0,
       ascent:0,surface:0,finalHold:0,clap:false,finishReason:null,rings:[],stats:null,
       clapAge:10,camera:{x:900,y:560},startCamera:{x:900,y:560},nest:{x:900,y:800},
       startNest:{x:900,y:800},leader:{x:900,y:800},frameShift:{x:0,y:0}};
@@ -2150,10 +2151,10 @@
     s.vx=s.wvx*p2Unit();s.vy=s.wvy*p2Unit();
   }
   function setAscensionBeat(beat) {
-    P4.beat=beat;P4.beatClock=0;P4.pushHold=0;P4.finalHold=0;
+    P4.beat=beat;P4.beatClock=0;P4.finalHold=0;
     herdHud.dataset.beat=String(beat);
     herdTitle.textContent=['','蓄势盘旋','送光回家','点亮深渊','牧光者回响'][beat];
-    if(beat===2){P4.armed=false;P4.lowY=0;P4.cooldown=.5;}
+    if(beat===2){resetAscensionPush();P4.cooldown=.35;}
     if(beat===3)P4.pendingClapUntil=0;
   }
   function enterAscension() {
@@ -2181,12 +2182,66 @@
     enableAscensionMic();
     updateAscensionHud(false);
   }
-  function ascensionHand() {
-    if(!hand.present)return null;
-    var other=hand.secondary&&performance.now()/1000-hand.secondary.at<.3?hand.secondary:null;
-    var y=hand.cursor.y/H,x=hand.cursor.x/W;
-    return {x:other?(x+other.x/W)/2:x,y:other?(y+other.y/H)/2:y,
-      high:other?Math.max(y,other.y/H)<.27:y<.27};
+  function ascensionPalmDistance(track,palm) {
+    return Math.hypot((track.x-palm.x)*2,track.y-palm.y);
+  }
+  function ascensionHands(now) {
+    var tracks=P4.hands.filter(function(track){return now-track.at<=.38;});
+    var primary=P4.palm;
+    if(hand.present&&primary&&now-primary.at<=.24&&primary.at!==P4.palmAt){
+      P4.palmAt=primary.at;
+      var palms=[primary],secondary=hand.secondary;
+      if(secondary&&now-secondary.at<=.29)palms.push({x:secondary.x/W,y:secondary.y/H,at:primary.at});
+      // 两只手各自累积动作。检测顺序改变时，按最近的位置重新对应。
+      if(tracks.length===2){
+        var direct=ascensionPalmDistance(tracks[0],palms[0]);
+        var swapped=ascensionPalmDistance(tracks[1],palms[0]);
+        if(palms[1]){direct+=ascensionPalmDistance(tracks[1],palms[1]);swapped+=ascensionPalmDistance(tracks[0],palms[1]);}
+        if(swapped<direct)tracks.reverse();
+      }else if(tracks.length===1&&palms[1]&&ascensionPalmDistance(tracks[0],palms[1])<ascensionPalmDistance(tracks[0],palms[0])){
+        tracks.unshift(null);
+      }
+      palms.forEach(function(palm,i){
+        var track=tracks[i];
+        if(!track||ascensionPalmDistance(track,palm)>.48)track={chargeBase:palm.y,topY:palm.y,lowY:null,pushAt:null,checkedAt:-1,canArmAtRest:true};
+        track.x=palm.x;track.y=palm.y;track.at=palm.at;
+        track.chargeBase=Math.max(track.chargeBase,palm.y);
+        tracks[i]=track;
+      });
+    }
+    P4.hands=tracks;
+    return tracks.filter(function(track){return now-track.at<=.24;});
+  }
+  function resetAscensionPush() {
+    P4.armed=false;
+    P4.hands.forEach(function(track){
+      track.topY=track.y;track.lowY=null;track.pushAt=null;track.checkedAt=track.at;
+      track.canArmAtRest=P4.waves===0;
+    });
+  }
+  function updateAscensionPush(tracks) {
+    P4.armed=false;
+    for(var i=0;i<tracks.length;i++){
+      var track=tracks[i];
+      if(track.checkedAt!==track.at){
+        track.checkedAt=track.at;
+        if(track.lowY===null){
+          track.topY=Math.min(track.topY,track.y);
+          if((track.canArmAtRest&&track.y>=.50)||track.y-track.topY>=.055)track.lowY=track.y;
+        }
+        if(track.lowY!==null){
+          track.lowY=Math.max(track.lowY,track.y);
+          var lift=track.lowY-track.y;
+          if(lift>=.085){
+            if(track.pushAt===null)track.pushAt=track.at;
+            if(P4.cooldown<=0&&(track.at-track.pushAt>=.045||lift>=.14)){
+              launchAscensionWave();return;
+            }
+          }else if(lift<.06)track.pushAt=null;
+        }
+      }
+      P4.armed=P4.armed||track.lowY!==null;
+    }
   }
   function ascensionSound(index,finale) {
     if(!bloomAudioEnabled||!bloomAudio||bloomAudio.state!=='running')return;
@@ -2206,7 +2261,7 @@
     if(!waiting.length)return;
     var count=Math.ceil(waiting.length/(4-P4.waves));
     waiting.slice(0,count).forEach(function(s){s.ascendWave=P4.waves;s.ascentAge=0;s.flash=.65;});
-    P4.waves++;P4.armed=false;P4.lowY=0;P4.pushHold=0;P4.cooldown=.85;
+    P4.waves++;resetAscensionPush();P4.cooldown=.45;
     P4.rings.push({x:P4.nest.x,y:P4.nest.y,age:0,color:P3_PALETTE[(P4.waves-1)%4]});
     ascensionSound(P4.waves-1,false);
   }
@@ -2255,28 +2310,19 @@
     P4.clapAge+=dt;
     P4.clock+=dt;P4.beatClock+=dt;P4.blend=Math.min(1,P4.blend+dt/4.8);
     if(P4.blend===1)ascensionBackdrop=null;
-    var sample=P4.blend>.85?ascensionHand():null,active=dt>0&&!!sample;
+    var now=performance.now()/1000;
+    var palms=P4.blend>.85?ascensionHands(now):[],active=dt>0&&palms.length>0;
     P4.cooldown=Math.max(0,P4.cooldown-dt);
-    if(active){
-      P4.missing=0;P4.lastHandY=sample.y;
-      if(P4.beat===1){
-        if(P4.chargeBase==null)P4.chargeBase=clamp(sample.y,.55,.82);
-        var height=clamp((P4.chargeBase-sample.y)/Math.max(.2,P4.chargeBase-.25),0,1);
-        P4.charge+=(height-P4.charge)*(1-Math.exp(-dt*2.8));
-        P4.chargeHold=P4.charge>.84?P4.chargeHold+dt:0;
-        if(P4.chargeHold>.65){P4.charge=1;setAscensionBeat(2);}
-      }else if(P4.beat===2&&P4.waves<4){
-        if(sample.y>.5){P4.armed=true;P4.lowY=Math.max(P4.lowY,sample.y);}
-        if(P4.armed&&P4.cooldown<=0&&P4.lowY-sample.y>.13&&sample.y<.48)P4.pushHold+=dt;
-        else P4.pushHold=0;
-        if(P4.pushHold>.12)launchAscensionWave();
-      }else if(P4.beat===3&&ascentMic.status==='error'){
-        P4.finalHold=sample.high?P4.finalHold+dt:0;
-        if(P4.finalHold>=2)finishAscension('hands');
-      }
-    }else{
-      P4.missing+=dt;P4.pushHold=0;P4.chargeHold=0;P4.finalHold=0;
-      if(P4.missing>.8){P4.armed=false;P4.lowY=0;P4.lastHandY=null;}
+    if(P4.beat===1&&active){
+      var raised=palms.some(function(palm){return palm.y<=.49||palm.chargeBase-palm.y>=.09;});
+      P4.charge=clamp(P4.charge+dt*(raised?1/1.1:-.65),0,1);
+      if(P4.charge>=1)setAscensionBeat(2);
+    }else if(P4.beat===2&&P4.waves<4&&dt>0){
+      updateAscensionPush(palms);
+    }else if(P4.beat===3&&dt>0){
+      var high=palms.some(function(palm){return palm.y<=(P4.finalHold>0?.47:.43);});
+      P4.finalHold=high?P4.finalHold+dt:Math.max(0,P4.finalHold-dt*2);
+      if(P4.finalHold>=P4_PALM_HOLD)finishAscension('hands');
     }
     var oldX=P4.camera.x,oldY=P4.camera.y;
     P4.ascent+=(P4.waves/4-P4.ascent)*(1-Math.exp(-dt*.7));
@@ -2303,13 +2349,13 @@
   }
   function updateAscensionHud(active) {
     var cue,progress;
-    if(P4.beat===1){cue='缓缓举高手掌，让底部的星河蓄满光';progress='蓄光 '+Math.round(P4.charge*100)+'%';}
+    if(P4.beat===1){cue='抬起一只手，停一会儿，让星河蓄满光';progress='蓄光 '+Math.round(P4.charge*100)+'%';}
     else if(P4.beat===2){
-      cue=P4.waves===4?'最后一波微光正在游向海面':P4.armed?'向上推送掌心，送出下一波微光':'先把掌心放低，再向上推送一波微光';
+      cue=P4.waves===4?'最后一波微光正在游向海面':P4.armed?'已看到掌心放低，用同一只手轻轻上推':'把一只手稍微放低，准备下一波送光';
       progress='送光 '+P4.waves+' / 4';
     }else{
-      cue=ascentMic.status==='error'?'麦克风未获授权，可重试；也可举高手掌保持两秒完成旅程':'微光已全部回家，拍一次手，点亮海面并查看旅程结算';
-      progress='光灵已全部送达 · 等待拍手';
+      cue=ascentMic.status==='error'?'举起一只手到画面上半部，保持约一秒点亮海面':'拍一次手，或举起一只手到画面上半部并保持约一秒';
+      progress=P4.finalHold>0?'举手 '+Math.min(100,Math.round(P4.finalHold/P4_PALM_HOLD*100))+'%':'光灵已全部送达';
     }
     if(P4.blend<.85)cue='海水渐亮，岩层正在身后退开…';
     else if(!active&&!(P4.beat===2&&P4.waves===4)&&P4.beat!==3)cue='请将手掌放回画面，已经送出的微光会继续上升';
@@ -2432,16 +2478,20 @@
     if(ascentMic.source){try{ascentMic.source.disconnect();}catch(_){} }
     if(ascentMic.context)ascentMic.context.close().catch(function(){});
     ascentMic.stream=null;ascentMic.context=null;ascentMic.source=null;ascentMic.analyser=null;ascentMic.samples=null;
-    ascentMic.status='off';ascentMic.noise=.015;ascentMic.previous=0;
-    ascentMic.lastClap=-10;ascentMic.previousPeak=0;ascentMic.calibratedUntil=0;
+    ascentMic.status='off';ascentMic.noise=.003;ascentMic.level=0;
+    ascentMic.lastClap=-10;ascentMic.calibratedUntil=0;ascentMic.lastSampleAt=-10;ascentMic.feedbackUntil=0;
     document.getElementById('mic-feedback').hidden=true;
     var button=document.getElementById('ascension-mic');button.textContent='启用拍手终闪';button.setAttribute('aria-pressed','false');
   }
   async function enableAscensionMic() {
     if(scene!==SCENE.ASCEND||P4.beat===4||ascentMic.status==='loading')return;
     if(ascentMic.status==='ready'){
-      if(ascentMic.context.state!=='running')await ascentMic.context.resume();
-      document.getElementById('ascension-mic').hidden=ascentMic.context.state==='running';return;
+      var activeContext=ascentMic.context;
+      if(activeContext.state!=='running'){
+        try{await activeContext.resume();}catch(_){}
+      }
+      if(ascentMic.context===activeContext)document.getElementById('ascension-mic').hidden=activeContext.state==='running';
+      return;
     }
     var token=++ascentMic.token,button=document.getElementById('ascension-mic');
     ascentMic.status='loading';button.textContent='正在启用拍手…';
@@ -2463,8 +2513,9 @@
       ascentMic.analyser=analyser;ascentMic.samples=new Float32Array(analyser.fftSize);
       ascentMic.status='ready';button.textContent='拍手终闪：开';button.setAttribute('aria-pressed','true');
       button.hidden=audioContext.state==='running';
-      ascentMic.noise=.005;ascentMic.previous=0;ascentMic.previousPeak=0;ascentMic.lastClap=-10;
-      ascentMic.calibratedUntil=performance.now()/1000+.65;ascentMic.feedbackUntil=0;
+      ascentMic.noise=.003;ascentMic.lastClap=-10;ascentMic.lastSampleAt=-10;
+      ascentMic.sampleRate=audioContext.sampleRate;
+      ascentMic.calibratedUntil=performance.now()/1000+.4;ascentMic.feedbackUntil=0;
       document.getElementById('mic-feedback').hidden=false;
     }catch(error){
       if(stream)stream.getTracks().forEach(function(track){track.stop();});
@@ -2473,25 +2524,40 @@
     }
   }
   function detectClapTransient(samples,state,now) {
-    var sum=0,peak=0;
-    for(var i=0;i<samples.length;i++){
-      var value=samples[i];sum+=value*value;peak=Math.max(peak,Math.abs(value));
+    // 长窗口避免漏掉两次画面更新之间的拍手，用短分段找瞬态，避免被静音摊薄。
+    var block=Math.round((state.sampleRate||48000)*.004),levels=[],peak=0,previousRms=0,impulse=false;
+    for(var i=0;i+block<=samples.length;i+=block){
+      var power=0,changes=0,localPeak=0;
+      for(var j=i;j<i+block;j++){
+        var value=samples[j],change=j>i?value-samples[j-1]:0;
+        power+=value*value;changes+=change*change;localPeak=Math.max(localPeak,Math.abs(value));
+      }
+      var rms=Math.sqrt(power/block),edge=Math.sqrt(changes/block);
+      // 上一段较响的声音结束后，使用拍手前的实际底噪判断弱拍手。
+      var floor=Math.max(.0012,Math.min(state.noise,previousRms*1.3));
+      peak=Math.max(peak,localPeak);levels.push(rms);
+      if(i>0&&localPeak>=Math.max(.014,floor*4.2)&&localPeak>=rms*1.85&&
+         rms>=Math.max(.003,floor*1.8,previousRms*1.75+.0008)&&edge>=rms*.34)impulse=true;
+      previousRms=rms;
     }
-    var rms=Math.sqrt(sum/samples.length),calibrating=now<state.calibratedUntil;
-    var candidate=peak>Math.max(.10,state.noise*5)&&rms>Math.max(.008,state.noise*1.8);
-    var rising=peak>state.previousPeak*1.22||rms-state.previous>.004;
-    var detected=!calibrating&&candidate&&rising&&now-state.lastClap>1.3;
-    if(calibrating||!candidate)state.noise=lerp(state.noise,rms,calibrating?.15:.035);
-    state.noise=clamp(state.noise,.002,.09);state.previous=rms;state.previousPeak=peak;
-    state.level=peak;if(detected)state.lastClap=now;
+    levels.sort(function(a,b){return a-b;});
+    var calibrating=now<state.calibratedUntil;
+    if(levels.length)state.noise=clamp(lerp(state.noise,levels[Math.floor(levels.length*.35)],calibrating?.28:.12),.0008,.12);
+    var detected=!calibrating&&impulse&&now-state.lastClap>.7;
+    state.level=peak;
+    if(detected)state.lastClap=now;
     return detected;
   }
   function sampleAscensionMic() {
-    if(ascentMic.status!=='ready'||!ascentMic.analyser)return;
-    var feedback=document.getElementById('mic-feedback'),now=performance.now()/1000;
+    if(ascentMic.status!=='ready'||!ascentMic.analyser||P4.beat===4)return;
+    var now=performance.now()/1000;
+    if(now-ascentMic.lastSampleAt<.03)return;
+    ascentMic.lastSampleAt=now;
+    var feedback=document.getElementById('mic-feedback'),button=document.getElementById('ascension-mic');
     if(ascentMic.context.state!=='running'){
-      feedback.textContent='浏览器暂停了麦克风音频，需点击恢复';document.getElementById('ascension-mic').hidden=false;return;
+      feedback.textContent='浏览器暂停了麦克风，可点击恢复';button.textContent='恢复麦克风';button.hidden=false;return;
     }
+    button.hidden=true;
     ascentMic.analyser.getFloatTimeDomainData(ascentMic.samples);
     if(detectClapTransient(ascentMic.samples,ascentMic,now)){
       ascentMic.feedbackUntil=now+1.5;
@@ -2504,11 +2570,11 @@
           s.flash=Math.max(s.flash,.8);
         });
       }
-      if(P4.beat===3&&P4.beatClock>.3)P4.pendingClapUntil=now+2;
+      if(P4.beat===3)P4.pendingClapUntil=now+2;
     }
     if(now<ascentMic.calibratedUntil)feedback.textContent='正在适应环境声，请稍等片刻';
     else if(now<ascentMic.feedbackUntil)feedback.textContent=P4.beat===3?'已识别拍手，正在点亮海面':'已识别拍手 · 完成四波升腾后可触发终闪';
-    else feedback.textContent='音量 '+Math.round(Math.min(1,ascentMic.level)*100)+'% · '+(P4.beat===3?'拍手终闪已就绪':'等待四波升腾完成');
+    else feedback.textContent='音量 '+Math.round(Math.min(1,ascentMic.level)*100)+'% · '+(P4.beat===3?'拍手或举手均可完成':P4.waves<4?'麦克风已就绪，继续送光':'等待最后一波抵达海面');
   }
 
   function updatePhase1(dt, nowS) {
@@ -2738,6 +2804,7 @@
     // 掌心位置（镜像翻转），EMA 平滑
     var px = (lm[0].x + lm[5].x + lm[9].x + lm[13].x + lm[17].x) / 5;
     var py = (lm[0].y + lm[5].y + lm[9].y + lm[13].y + lm[17].y) / 5;
+    if(scene===SCENE.ASCEND)P4.palm={x:1-px,y:py,at:hand.lastSeenAt};
     var tx = (1 - px) * W;
     var ty = py * H;
     var c = hand.cursor;
