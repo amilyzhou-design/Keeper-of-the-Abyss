@@ -49,14 +49,27 @@ body {
   line-height: 1.8; color: #c3d5e0; border-radius: 12px; background: rgba(8,24,38,.94);
   border: 1px solid rgba(145,166,184,.25);
 }
-.journey-status button, .bloom-sound {
+.journey-status button, .bloom-sound, .bgm-toggle {
   padding: 8px 13px; color: #c3d5e0; background: rgba(8,24,38,.7);
   border: 1px solid rgba(145,166,184,.3); border-radius: 18px; font: inherit; cursor: pointer;
+  transition: color .2s ease, border-color .2s ease, background-color .2s ease;
 }
 .journey-status button { margin-top: 10px; }
+.bloom-sound, .bgm-toggle {
+  position: fixed; right: max(20px,env(safe-area-inset-right));
+  min-height: 44px; font-size: 11px; letter-spacing: .08em;
+}
 .bloom-sound {
-  position: fixed; z-index: 4; right: max(20px,env(safe-area-inset-right));
-  bottom: max(20px,env(safe-area-inset-bottom)); font-size: 11px; letter-spacing: .08em;
+  z-index: 4; bottom: max(72px,calc(env(safe-area-inset-bottom) + 60px));
+}
+.bgm-toggle {
+  z-index: 8; bottom: max(20px,env(safe-area-inset-bottom));
+}
+.bgm-toggle:hover, .bloom-sound:hover {
+  color: #e5f2fa; border-color: rgba(195,228,252,.62); background: rgba(13,35,52,.9);
+}
+.bgm-toggle:focus-visible, .bloom-sound:focus-visible {
+  outline: 2px solid #b9def2; outline-offset: 3px;
 }
 .herd-hud[data-phase="3"] .herd-progress { opacity: .65; }
 .herd-hud[data-phase="3"] .herd-cue { bottom: max(14%,calc(env(safe-area-inset-bottom) + 60px)); }

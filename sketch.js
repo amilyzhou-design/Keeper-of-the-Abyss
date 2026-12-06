@@ -2832,6 +2832,44 @@
   var hintEl = document.getElementById("pinch-hint");
   var hintShown = false;
 
+  /* 背景音乐：首次点击 DIVE IN 时解锁，独立于阶段三的合成节拍声音。 */
+  var bgm = document.getElementById("bgm");
+  var bgmToggle = document.getElementById("bgm-toggle");
+  var bgmEnabled = true;
+  var bgmActivated = false;
+  bgm.loop = true;
+  bgm.volume = .32;
+  try { bgmEnabled = localStorage.getItem("keeper-of-the-abyss:bgm") !== "off"; } catch (_) {}
+
+  function syncBackgroundMusicButton() {
+    bgmToggle.textContent = bgmEnabled ? "背景音乐：开" : "背景音乐：关";
+    bgmToggle.setAttribute("aria-pressed", String(bgmEnabled));
+    bgmToggle.setAttribute("aria-label", bgmEnabled ? "关闭背景音乐" : "开启背景音乐");
+  }
+  function playBackgroundMusic() {
+    bgmActivated = true;
+    if (!bgmEnabled || document.hidden) return;
+    var attempt = bgm.play();
+    if (attempt && attempt.catch) attempt.catch(function () { /* 下一次点击可重试，不中断游戏。 */ });
+  }
+  bgmToggle.addEventListener("click", function (event) {
+    event.stopPropagation();
+    bgmEnabled = !bgmEnabled;
+    try { localStorage.setItem("keeper-of-the-abyss:bgm", bgmEnabled ? "on" : "off"); } catch (_) {}
+    if (bgmEnabled) playBackgroundMusic(); else bgm.pause();
+    syncBackgroundMusicButton();
+  });
+  diveBtn.addEventListener("click", playBackgroundMusic);
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) bgm.pause();
+    else if (bgmActivated && bgmEnabled) playBackgroundMusic();
+  });
+  window.addEventListener("pagehide", function () { bgm.pause(); });
+  window.addEventListener("pageshow", function () {
+    if (bgmActivated && bgmEnabled) playBackgroundMusic();
+  });
+  syncBackgroundMusicButton();
+
   function startDive() {
     if (scene !== SCENE.TITLE) return;
     prepareBloomAudio();

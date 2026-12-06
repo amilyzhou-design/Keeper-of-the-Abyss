@@ -11,6 +11,10 @@
   <!-- 深海粒子背景画布 -->
   <canvas id="sea"></canvas>
 
+  <!-- 背景音乐由用户点击 DIVE IN 或音乐按钮后解锁播放。 -->
+  <audio id="bgm" src="assets/music/Emergent%20Light.mp3" loop preload="auto"></audio>
+  <button class="bgm-toggle" id="bgm-toggle" type="button" aria-pressed="true" aria-label="关闭背景音乐" title="入渊后循环播放背景音乐">背景音乐：开</button>
+
   <aside class="journey-status" id="journey-status" hidden role="status">
     <p id="journey-message">旅程素材尚未加载完成，光群会在原处等候。</p>
     <button id="journey-retry" type="button">重试加载</button>
