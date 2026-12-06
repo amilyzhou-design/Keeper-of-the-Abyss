@@ -962,9 +962,6 @@
     {trigger:860,warning:2.05,spawn:1820,exit:690,duration:5.05,bay:1200,offset:218,rx:157,ry:78,sides:[-1,1]},
     {trigger:2630,warning:2.15,spawn:3620,turn:2960,exit:3960,duration:6.35,bay:2880,offset:218,rx:145,ry:75,sides:[1,-1]}
   ];
-  var P2_LINK_RADIUS=130;
-  var P2_CROSSING=[{x:1950,y:p2RouteAt(1950,0).y},{x:2030,y:1510},{x:2180,y:1740},
-    {x:2245,y:1970},{x:2370,y:p2RouteAt(2370,1).y}];
   var herdHud = document.getElementById("herd-hud");
   var herdTitle = document.getElementById("herd-title");
   var herdCue = document.getElementById("herd-cue");
@@ -975,7 +972,7 @@
       passedGaps: 0, dustBonus: 0, lost:0, shieldTime:0, shadow: null, shadowCount: 0, shadowWarning:null, lureUsed:false,
       pinchHold: 0, prevPinch: false, lure: null, ballT: 0, contracting:false, burstDone: false, icon: null,
       camera: { x: 0, y: 0 }, frameShift: { x: 0, y: 0 }, leader: null,
-      route: 0, routeLocked: false, routeChoice: -1, preview: false, inCrossing:false, crossed:false,
+      route: 0, routeLocked: false, routeChoice: -1, preview: false,
       completion: 0, cueClock: 0, assetWait: 0, progress: 0, blocked: false,
       dust: [], dustReady: false, dustFx: [], entrySlide:0, exitAge:0, exitSlide:0 };
     if (herdHud) herdHud.hidden = true;
@@ -1017,45 +1014,6 @@
   function p2RouteAt(x, routeIndex) {
     return p2SampleRoute(P2_CHANNEL_LAYOUT.routes[routeIndex == null ? P2.route : routeIndex].points, x);
   }
-  function p2LaneAt(x,y) {
-    for(var lane=0;lane<2;lane++){
-      var section=p2RouteAt(x,lane);
-      if(y>section.top+16&&y<section.bottom-16)return lane;
-    }
-    return -1;
-  }
-  function p2CrossingX(y) {
-    for(var i=1;i<P2_CROSSING.length;i++){
-      var a=P2_CROSSING[i-1],b=P2_CROSSING[i];
-      if(y<=b.y)return lerp(a.x,b.x,clamp((y-a.y)/(b.y-a.y),0,1));
-    }
-    return P2_CROSSING[P2_CROSSING.length-1].x;
-  }
-  function updateP2Crossing() {
-    var leader=P2.leader,lane=p2LaneAt(leader.x,leader.y);
-    var atOpening=Math.abs(leader.x-p2CrossingX(leader.y))<P2_LINK_RADIUS+12;
-    if(lane<0&&atOpening){P2.inCrossing=true;return;}
-    if(P2.inCrossing&&lane!==-1){
-      P2.inCrossing=false;
-      if(lane!==P2.route){P2.route=lane;P2.routeChoice=lane;P2.crossed=true;setHerdBeat(2);}
-    }
-  }
-  function p2CrossingTarget(s) {
-    var lane=p2LaneAt(s.wx,s.wy);
-    if(lane===P2.route&&!P2.inCrossing)return null;
-    var nearLink=Math.abs(s.wx-p2CrossingX(s.wy))<P2_LINK_RADIUS+35;
-    if(!nearLink&&!P2.inCrossing&&!P2.crossed)return null;
-    var goal=P2.inCrossing?P2.leader.y:P2_CROSSING[P2.route?P2_CROSSING.length-1:0].y;
-    if(lane>=0){
-      var mouth=P2_CROSSING[lane?P2_CROSSING.length-1:0];
-      if(Math.abs(s.wx-mouth.x)>86){
-        var seek=s.wx+clamp(mouth.x-s.wx,-125,125);
-        return {x:seek,y:p2RouteAt(seek,lane).y,crossing:true};
-      }
-    }
-    var y=s.wy+clamp(goal-s.wy,-110,110);
-    return {x:p2CrossingX(y),y:y,crossing:true};
-  }
   function traceP2Bank(path,points,key,reverse,offset) {
     for(var i=0;i<points.length;i++){
       var p=points[reverse?points.length-1-i:i];
@@ -1092,18 +1050,7 @@
         mc.quadraticCurveTo((p.x+end.x)*.5,(p[key]+end[key])*.5+offset*1.16,end.x,end[key]+offset*.65);mc.stroke();
       }
     });
-    var link=new Path2D(),first=P2_CROSSING[0],last=P2_CROSSING[P2_CROSSING.length-1];
-    link.moveTo(first.x,first.y);
-    for(var y=first.y+12;y<last.y;y+=12){
-      link.lineTo(p2CrossingX(y)+Math.sin(y*.049)*8+Math.sin(y*.11)*3,y);
-    }
-    link.lineTo(last.x,last.y);
-    mc.lineCap='round';mc.lineJoin='round';
-    mc.strokeStyle='#759bad42';mc.lineWidth=P2_LINK_RADIUS*2+23;mc.stroke(link);
     mc.restore();
-    mc.globalCompositeOperation='destination-out';
-    mc.lineCap='round';mc.lineJoin='round';
-    mc.strokeStyle='#fff';mc.lineWidth=P2_LINK_RADIUS*2;mc.stroke(link);
     var rgba = mc.getImageData(0, 0, c.width, c.height).data, alpha = new Uint8Array(c.width * c.height);
     for (var i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3];
     P2Art.images.reef = c;
@@ -1360,8 +1307,6 @@
     }
     s.swimX = lerp(s.swimX, s.swimTX, Math.min(dt * 1.5, 1));
     s.swimY = lerp(s.swimY, s.swimTY, Math.min(dt * 1.5, 1));
-    var crossing=P2.routeLocked?p2CrossingTarget(s):null;
-    if(crossing){s.dustTarget=null;return crossing;}
     var compact = P2.ballT > 0;
     var x = P2.leader.x + s.swimX * (compact ? .1 : 1);
     var y = P2.leader.y + s.swimY * (compact ? .1 : 1) + Math.sin(nowS * 1.1 + s.wanderPh) * (compact ? 1.5 : 14);
@@ -1405,10 +1350,9 @@
     var target = herdSwimTarget(s, dt, nowS), body = { x: s.wx, y: s.wy };
     s.hitCd = Math.max(0, s.hitCd - dt); s.straggleT = Math.max(0, s.straggleT - dt);
     s.fleeT = Math.max(0, s.fleeT - dt);
-    var compact=P2.ballT>0,pull=compact?5.5:target.crossing?4:2.3;
-    var leaderMotion=target.crossing?0:.9; // 过岔道的光灵沿开口前进，避免被另一侧的掌心横向拖进岩壁。
-    var desX = (target.x-s.wx)*pull+P2.scrollVX*leaderMotion;
-    var desY = (target.y-s.wy)*pull+P2.leaderVY*leaderMotion;
+    var compact=P2.ballT>0,pull=compact?5.5:2.3;
+    var desX = (target.x-s.wx)*pull+P2.scrollVX*.9;
+    var desY = (target.y-s.wy)*pull+P2.leaderVY*.9;
     if(P2.contracting)s.fleeT=0; // 再次握拳立即接管，松手时仍保留短暂的释放演出。
     var alignedX = 0, alignedY = 0, neighbors = 0;
     for (var i = 0; i < spirits.length; i++) {
@@ -1581,7 +1525,6 @@
     if(!active)return '请将手掌放回画面，旅程会在原处继续';
     if(!P2.routeLocked)return '上方宽缝易避险，下方窄缝光尘多；选好后向右游';
     if(!spirits.length)return '火种还亮着，继续穿过水道，去海盆孕育新的微光';
-    if(P2.inCrossing)return '沿岩壁的开口继续游，可以换到另一条水道';
     var encounter=P2.shadow||P2.shadowWarning;
     if(encounter&&encounter.route===P2.route&&encounter.state!=='retreat'){
       if(P2.shadow&&P2.shadow.state==='chase')return '黑影被诱饵引开了，带光群穿过金色光尘';
@@ -1595,8 +1538,6 @@
         '可以向'+direction+'游进岩壁凹湾等待，或放诱饵去取金色光尘';
     }
     if(P2.blocked)return '岩壁就在身旁，轻移掌心回到水中';
-    if(P2.leader.x>1660&&P2.leader.x<2520)return P2.route?
-      '上方开口通向宽缝，也可以沿现在的窄缝前进':'下方开口通向窄缝，也可以沿现在的宽缝前进';
     return P2.shadowCount===1&&P2.leader.x<2680?'黑影游走了，沿弯道向前。第二道巡游线有一簇金色光尘':
       '移动掌心带领光群，握拳聚拢；金色光尘可短暂保护光群';
   }
@@ -1664,7 +1605,6 @@
         }
         // 碰撞继续依据同一张岩壁透明度遮罩，不能隔着岩壁追赶掌心。
         P2.blocked = p2Move(P2.leader, dx, dy, 16);
-        updateP2Crossing();
         if (P2.leader.x < -220 && P2.routeLocked) { P2.routeLocked = false; setHerdBeat(1); }
       }
       P2.travel = Math.max(P2.travel, P2.leader.x); P2.distance = P2.travel;
@@ -1706,8 +1646,7 @@
       document.getElementById("journey-status").hidden=!(P3Art.error||bloomRuntimeError);
     }
     P2.completion = Math.max(0, P2.completion - dt * .25);
-    var nearCrossing=P2.leader.x>1660&&P2.leader.x<2520;
-    if (herdHud) herdHud.classList.toggle("quiet", active && !nearCrossing && !P2.shadow && !P2.shadowWarning && !P2.blocked && P2.cueClock > 12);
+    if (herdHud) herdHud.classList.toggle("quiet", active && !P2.shadow && !P2.shadowWarning && !P2.blocked && P2.cueClock > 12);
   }
 
   function drawReefs(nowS) {
@@ -1781,7 +1720,7 @@
     drawP2InkCloud(.54,-.12+fin*.09,.70,1.02,.30);
 
     ctx.save();
-    ctx.filter='blur('+Math.max(.8,sh.rx*.024)+'px)';
+    ctx.filter='blur('+Math.max(.8,sh.rx*.033)+'px)';
     ctx.fillStyle='rgba(7,16,28,.54)';ctx.beginPath();ctx.moveTo(.45,-.20);
     ctx.bezierCurveTo(.20,-.47,-.18,-.89-fin*.19,-.51,-.75-fin*.28);
     ctx.bezierCurveTo(-.40,-.47-fin*.16,-.31,-.24,-.29,-.08);ctx.fill();
@@ -3649,7 +3588,7 @@
     },
     p2: function () {
       return { beat: P2.beat, route: P2.route ? "narrow" : "wide", routeLocked: P2.routeLocked,
-        inCrossing:P2.inCrossing, crossed:P2.crossed, shadowState:P2.shadow&&P2.shadow.state,
+        shadowState:P2.shadow&&P2.shadow.state,
         progress: P2.progress, gaps: P2.passedGaps, dust: P2.dustBonus,
         leader: P2.leader && { x: P2.leader.x, y: P2.leader.y },
         camera: { x: P2.camera.x, y: P2.camera.y }, blocked: P2.blocked,
