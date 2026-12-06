@@ -945,7 +945,7 @@
 
   function resetPhase2() {
     P2 = { beat: 0, beatClock: 0, scrollVX: 0, leaderVY: 0, distance: 0, travel: 0,
-      passedGaps: 0, dustBonus: 0, lost:0, restored:0, shadow: null, shadowCount: 0, shadowWarning:null,
+      passedGaps: 0, dustBonus: 0, lost:0, shieldTime:0, shadow: null, shadowCount: 0, shadowWarning:null,
       pinchHold: 0, prevPinch: false, lure: null, ballT: 0, contracting:false, burstDone: false, icon: null,
       camera: { x: 0, y: 0 }, frameShift: { x: 0, y: 0 }, leader: null,
       route: 0, routeLocked: false, routeChoice: -1, preview: false,
@@ -1248,27 +1248,23 @@
     P2.burstDone = false; P2.prevPinch = false; P2.pinchHold = 0; P2.cueClock = 0;
   }
   function updateHerdPopulation(dt,active) {
+    P2.shieldTime=Math.max(0,P2.shieldTime-dt);
     if(!active||dt<=0)return;
+    P2.dust.forEach(function(dust){
+      if(dust.taken||dust.route!==P2.route||!spirits.length)return;
+      var reached=Math.hypot(P2.leader.x-dust.x,P2.leader.y-dust.y)<32||spirits.some(function(s){return Math.hypot(s.wx-dust.x,s.wy-dust.y)<26;});
+      if(!reached)return;
+      dust.taken=true;P2.dustBonus++;
+      P2.shieldTime=2;
+      P2.dustFx.push({x:dust.x,y:dust.y,age:0,life:.6});
+    });
     var sh=P2.shadow;
+    if(!sh||sh.fade<.35||P2.shieldTime>0)return;
     spirits=spirits.filter(function(s){
-      s.predatorGrace=Math.max(0,(s.predatorGrace||0)-dt);
-      if(!sh||sh.fade<.35||s.predatorGrace>0)return true;
       // 只有实体腹部接触造成死亡，外围柔暗影不作为致死范围。
       var hit=Math.pow((s.wx-sh.wx)/(sh.wrx*.55),2)+Math.pow((s.wy-sh.wy)/(sh.wry*.5),2)<1;
       if(hit){P2.lost++;P2.dustFx.push({x:s.wx,y:s.wy,age:0,life:.6});}
       return !hit;
-    });
-    P2.dust.forEach(function(dust){
-      if(dust.taken||dust.route!==P2.route)return;
-      var eating=Math.hypot(P2.leader.x-dust.x,P2.leader.y-dust.y)<32||spirits.some(function(s){return Math.hypot(s.wx-dust.x,s.wy-dust.y)<26;});
-      if(!eating)return;
-      dust.taken=true;P2.dustBonus++;
-      P2.dustFx.push({x:dust.x,y:dust.y,age:0,life:.6});
-      if(spirits.length>=100)return;
-      var extra=makeSpirit(ember.x,ember.y);extra.wx=dust.x;extra.wy=dust.y;
-      extra.wvx=0;extra.wvy=0;extra.swimClock=.5;extra.swimX=extra.swimTX=0;extra.swimY=extra.swimTY=0;
-      extra.shadowDim=1;extra.straggleT=0;extra.predatorGrace=1.2;extra.flash=.9;
-      projectHerdSpirit(extra);spirits.push(extra);P2.restored++;
     });
   }
   function projectP2Encounter() {
@@ -1426,13 +1422,13 @@
     if(P2.beat<=2)updateHerdPopulation(dt,active);
     P2.dustFx.forEach(function (fx) { fx.age += dt; });
     P2.dustFx = P2.dustFx.filter(function (fx) { return fx.age < fx.life; });
-    if (herdProgress) herdProgress.textContent = (P2.route ? "窄缝 " : "宽缝 ") + Math.round(P2.progress * 100) + "% · 光灵 " + spirits.length+' · 损失 '+P2.lost+' · 新生 '+P2.restored;
+    if (herdProgress) herdProgress.textContent = (P2.route ? "窄缝 " : "宽缝 ") + Math.round(P2.progress * 100) + "% · 光灵 " + spirits.length+(P2.beat<=2&&P2.shieldTime>0?' · 光尘护佑中':'');
     if (P2.beat >= 1 && P2.beat <= 2 && herdCue) {
       herdCue.textContent = !active ? "请将手掌放回画面，旅程会在原处继续" : P2.shadowWarning ? "右侧有掠影接近，准备握拳护住光群" : P2.shadow ?
         (P2.shadow.state === "chase" ? "诱饵引开了黑影，带着光群继续前行" : P2.contracting ?
           (P2.shadow.pass===2&&P2.pinchHold>=1?"光群已聚拢，张手释放诱饵":"光灵正向火种聚拢，保持握拳护住它们"):
           P2.shadow.pass === 2 ? "黑影徘徊：握拳蓄力一秒，再张手释放诱饵" : "黑影正在通道里掠过，握拳让光灵聚向火种") :
-        P2.blocked ? "岩壁就在身旁，轻移掌心回到水中" : P2.routeLocked ? "掌心上下左右移动，火种会跟随；握拳聚拢光群，靠近光尘让它们进食" : "火种会跟着掌心自由游动；上下选择水道，对准右侧入口启程";
+        P2.blocked ? "岩壁就在身旁，轻移掌心回到水中" : !spirits.length ? "火种还亮着，继续穿过水道，去海盆孕育新的微光" : P2.routeLocked ? "移动掌心带领光群，握拳聚拢；靠近金色光尘可短暂保护光群" : "火种会跟着掌心自由游动；上下选择水道，对准右侧入口启程";
     }
     if(P2.progress>.55 && !P3Art.error && !bloomRuntimeError) initPhase3Art();
     if(P2.beat===4){
@@ -1467,6 +1463,12 @@
       ctx.strokeStyle = "rgba(255,226,156," + ((1 - t) * .8) + ")"; ctx.lineWidth = 1.4 * u;
       ctx.beginPath(); ctx.arc(p.x, p.y, (5 + t * 23) * u, 0, Math.PI * 2); ctx.stroke();
     });
+    if(P2.beat<=2&&P2.shieldTime>0&&P2.leader){
+      var shield=p2Screen(P2.leader.x,P2.leader.y);
+      ctx.strokeStyle='rgba(255,226,156,'+(.7*Math.min(P2.shieldTime*2,1))+')';
+      ctx.lineWidth=1.5*u;
+      ctx.beginPath();ctx.arc(shield.x,shield.y,30*u,0,Math.PI*2);ctx.stroke();
+    }
     ctx.restore();
   }
   function drawPredatorWarning() {
@@ -1507,7 +1509,7 @@
 
 
   /* ============================================
-     阶段三 · 繁衍 v6：光尘进食 → 双群共鸣 → 三枚共振种子。
+     阶段三 · 繁衍：采尘蓄光 → 分合共鸣 → 三枚种子绽放。
      p5 实例负责光尘、漩涡流线、脉冲涟漪；既有 Canvas 保留光灵视觉。
      只有主 tick 推进模拟，p5.noLoop 避免双重动画时钟。
      ============================================ */
@@ -1515,6 +1517,8 @@
   var bloomMix = 0, bloomBackdrop = null, bloomExitRocks = null;
   var bloomP5 = null, bloomFx = null, bloomRuntime = null, bloomRuntimeError = null;
   var bloomAudio = null, bloomAudioEnabled = true;
+  var BLOOM_CHARGE_SECONDS = 20, BLOOM_DUST_LIMIT = 24, BLOOM_DUST_PER_SPIRIT = 3;
+  var BLOOM_SEED_BASE = 3, BLOOM_SEED_INTERVAL = .85;
   var P3_PALETTE = [[79,195,247], [155,126,222], [242,193,78], [106,224,174]];
   function bloomAddColor(a,b) {
     var sum=a.map(function(v,i){return v+b[i];}), peak=Math.max.apply(Math,sum);
@@ -1524,15 +1528,14 @@
     basin: 'assets/images/p3_basin.webp', front: 'assets/images/p3_foreground.webp' };
 
   function resetPhase3() {
-    P3={beat:0,clock:0,beatClock:0,activeTime:0,collected:0,mixed:0,dust:[],rings:[],
+    P3={beat:0,clock:0,beatClock:0,collected:0,dust:[],rings:[],
       leader:{x:900,y:560},camera:{x:900,y:560},frameShift:{x:0,y:0},
       vortex:0,vortexRadius:150,turn:0,path:[],inputLast:null,inputSpeed:0,returnPeak:0,
       split:0,splitReady:false,mergeHold:0,lastSide:0,splitAt:0,separated:false,
       splitAnchor:null,splitHold:0,dualHold:0,splitMode:'single',inputMissingFor:0,
       merging:false,mergeStyle:'gentle',fusion:null,prevSpacing:null,wasCentered:false,
-      pulse:0,beatIndex:-1,rhythmHits:0,rhythm:null,grow:0,target:60,startCount:0,
-      complete:false,completion:0,budget:[0,0,0],births:[],birthTimer:0,activeNest:-1,nurseryVisibility:1,
-      feedGoal:0,feedBirths:0,feedClock:0,feedDuration:24,limit:160,eatCooldown:0,nurseries:[],
+      pulse:0,hatch:null,startCount:0,hatchedCount:0,
+      complete:false,completion:0,births:[],birthTimer:0,chargeTime:0,eatCooldown:0,
       seeds:[{mature:false,progress:0,pulse:0,age:0},{mature:false,progress:0,pulse:0,age:0},{mature:false,progress:0,pulse:0,age:0}]};
     bloomMix=0;bloomBackdrop=null;bloomExitRocks=null;
     var sound=document.getElementById('bloom-sound');if(sound)sound.hidden=true;
@@ -1566,7 +1569,6 @@
       osc.onended=function(){osc.disconnect();gain.disconnect();};
     });
   }
-  function bloomTone(){bloomSound('pulse',P3.beatIndex);}
 
   function loadBloomRuntime() {
     if (bloomRuntime) return bloomRuntime;
@@ -1645,11 +1647,7 @@
     if(P2.exitAge<3.6)bloomExitRocks={image:rocks,age:P2.exitAge,
       from:easeInOutCubic(clamp(P2.exitAge/3.6,0,1)),slide:P2.exitSlide};
     P3.leader={x:900+(ep.x-W/2)/u,y:560+(ep.y-H*.47)/u};
-    P3.startCount=spirits.length;P3.target=Math.max(24,spirits.length+12,Math.round(spirits.length*1.8));
-    P3.limit=P3.target+40;morphT=1;
-    var growth=P3.target-P3.startCount;
-    P3.budget[0]=Math.round(growth*.6);P3.budget[1]=0;P3.feedGoal=Math.max(24,P3.budget[0]*3);
-    P3.budget[2]=growth-P3.budget[0]-P3.budget[1];
+    P3.startCount=spirits.length;morphT=1;
     spirits.forEach(function(s,i){
       s.wx=900+(s.x-W/2)/u;s.wy=560+(s.y-H*.47)/u;
       s.wvx=s.vx/u;s.wvy=s.vy/u;s.group=i%2;s.bloomColor=COLOR_P2.spirit.slice();
@@ -1665,47 +1663,42 @@
     }
     setBloomBeat(1);
     document.getElementById('bloom-sound').hidden=false;
-    document.getElementById('bloom-sound').textContent=bloomAudioEnabled?'节拍声音：开':'节拍声音：关';
+    document.getElementById('bloom-sound').textContent=bloomAudioEnabled?'旅程声音：开':'旅程声音：关';
     document.getElementById('journey-status').hidden=true;
     if(P2.previewAscension){P3.complete=true;setBloomBeat(4);initPhase4Art();}
   }
   function setBloomBeat(beat) {
-    P3.beat=beat;P3.beatClock=0;P3.grow=0;P3.path=[];P3.vortex=0;
+    P3.beat=beat;P3.beatClock=0;P3.path=[];P3.vortex=0;
     herdHud.hidden=false;herdHud.dataset.phase='3';herdHud.dataset.beat=String(beat);
     herdHud.classList.remove('quiet');
     document.querySelector('.herd-chapter').textContent='03 / BLOOM';
-    herdTitle.textContent=['','引光进食','双群共鸣','群体共振','繁光初成'][beat];
+    herdTitle.textContent=['','采尘蓄光','分合共鸣','种子绽放','繁光初成'][beat];
     if(beat===2){
       P3.lastSide=0;P3.splitHold=0;P3.dualHold=0;P3.splitAnchor=null;
       P3.splitMode='single';P3.returnPeak=0;P3.inputLast=null;P3.inputSpeed=0;
       P3.prevSpacing=null;P3.wasCentered=false;
     }
     if(beat===3){
-      P3.rhythm={time:0,index:-1,phrase:0,responses:{},failed:0,assist:false,assistEdges:0,
-        assistMask:0,confirmed:null,candidate:null,stable:0,lastEdge:-10,intro:1.2,cooldown:0,steps:0,lastHitBeat:-1};
-      P3.gesture='Neutral';
+      P3.hatch={steps:0,stable:0,elapsed:0,nextSeed:0};
     }
   }
-  function bloomBirth(parent, group, color) {
-    if(spirits.length>=P3.limit)return false;
-    var s=makeSpirit(parent.x||0,parent.y||0,{size:rand(.7,1.3),bright:rand(.8,1.2)});
-    s.wx=parent.wx+rand(-16,16);s.wy=parent.wy+rand(-16,16);
+  function bloomBirth(job) {
+    var position=bloomScreen(job.x,job.y);
+    var s=makeSpirit(position.x,position.y,{size:rand(.7,1.3),bright:rand(.8,1.2)});
+    s.wx=job.x+rand(-16,16);s.wy=job.y+rand(-16,16);
     s.birthX=s.wx;s.birthY=s.wy;s.wvx=rand(-35,35);s.wvy=rand(-35,35);
-    s.group=group;s.colorIndex=spirits.length%4;s.sizeGoal=s.size;
-    s.natalColor=color.slice();s.bloomColor=color.slice();s.bloomBornAt=P3.clock;
-    projectBloomSpirit(s);spirits.push(s);return true;
+    s.group=spirits.length%2;s.colorIndex=spirits.length%4;s.sizeGoal=s.size;
+    s.bloomColor=P3.mixedColor.slice();s.bloomBornAt=P3.clock;
+    projectBloomSpirit(s);spirits.push(s);P3.hatchedCount++;
   }
-  function queueBloomBirth(count,x,y,group,color,source) {
-    if(count>0)P3.births.push({remaining:count,x:x,y:y,group:group,color:color.slice(),source:source});
-  }
-  function updateBloomBirths(dt,active) {
-    if(!active || !P3.births.length)return;
+  function updateBloomBirths(dt) {
+    if(!P3.births.length){P3.birthTimer=0;return;}
     P3.birthTimer-=dt;
     while(P3.birthTimer<=0 && P3.births.length){
       var job=P3.births[0];
-      bloomBirth({wx:job.x,wy:job.y},job.group==null?spirits.length%2:job.group,job.color);
+      bloomBirth(job);
       job.remaining--;P3.birthTimer+=.16;
-      if(job.remaining<=0 || spirits.length>=P3.limit)P3.births.shift();
+      if(job.remaining<=0)P3.births.shift();
     }
   }
   function bloomRing(x,y,color,style) {
@@ -1713,15 +1706,21 @@
   }
   function bloomSeedPosition(index) {
     var a=-Math.PI/2+index*Math.PI*2/3;
-    return {x:P3.leader.x+Math.cos(a)*120,y:P3.leader.y+Math.sin(a)*95};
+    var origin=P3.fusion||P3.leader;
+    return {x:origin.x+Math.cos(a)*120,y:origin.y+Math.sin(a)*95};
+  }
+  function bloomLightCenter(index) {
+    var side=index?1:-1, distance=Math.min(260,bloomBounds().x*.6);
+    return {x:900+side*P3.split*distance,y:560+side*P3.split*25};
   }
   function bloomCentroids() {
+    if(P3.startCount<2)return [bloomLightCenter(0),bloomLightCenter(1)];
     var c=[{x:0,y:0,n:0,vx:0,vy:0},{x:0,y:0,n:0,vx:0,vy:0}];
     spirits.forEach(function(s){var t=c[s.group];t.x+=s.wx;t.y+=s.wy;t.vx+=s.wvx;t.vy+=s.wvy;t.n++;});
     c.forEach(function(t){if(t.n){t.x/=t.n;t.y/=t.n;t.vx/=t.n;t.vy/=t.n;}});return c;
   }
   function updateBloomInput(dt) {
-    if(P3.beat===4 || dt<=0)return;
+    if(P3.beat>=3 || P3.merging || P3.fusion || dt<=0)return;
     // 分群以进入这一拍后的掌心位置为起点，避免宽屏需要大幅横扫。
     if(P3.beat===2&&!P3.splitAnchor)P3.splitAnchor={x:hand.cursor.x/W,y:hand.cursor.y/H};
     var b=bloomBounds(),wx=P3.camera.x+(hand.cursor.x-W/2)/p2Unit();
@@ -1755,8 +1754,7 @@
         P3.vortexRadius+=(clamp(Math.max(maxX-minX,maxY-minY)*1.05,90,240)-P3.vortexRadius)*Math.min(1,dt*3);
       }
     }
-    if(P3.beat!==2 || P3.fusion)return;
-    if(P3.merging){P3.split=Math.max(0,P3.split-dt*(P3.mergeStyle==='surge'?1.2:.45));return;}
+    if(P3.beat!==2)return;
     var shortSide=Math.min(W,H),offset=hand.cursor.x-P3.splitAnchor.x*W;
     var side=Math.abs(offset)>shortSide*.13?Math.sign(offset):0;
     var second=hand.secondary && performance.now()/1000-hand.secondary.at<.3?hand.secondary:null;
@@ -1784,7 +1782,8 @@
       if(together && !P3.wasCentered)P3.arrivalStyle=P3.returnPeak>320?'surge':'gentle';
       if(together && P3.separated && P3.clock-P3.splitAt>.9)P3.mergeHold+=dt;else P3.mergeHold=0;
       if(P3.mergeHold>.35){
-        P3.mergeStyle=P3.arrivalStyle||'gentle';P3.splitReady=false;P3.lastSide=0;P3.mergeHold=0;P3.merging=true;
+        P3.mergeStyle=P3.arrivalStyle||'gentle';P3.splitReady=false;P3.lastSide=0;P3.mergeHold=0;
+        P3.merging=true;P3.mergeStarted=P3.clock;
       }
     }else{
       // 完成手势前也给出轻微游开反馈，方便判断掌心移动已被识别。
@@ -1798,8 +1797,8 @@
     var radius=pinched?30:(P3.beat===4?100:125),gx=P3.leader.x,gy=P3.leader.y;
     var angle=s.orbitA+P3.clock*((s.group?.21:.28)+P3.vortex*.65)*(P3.turn||1);
     if(P3.beat===2){
-      radius=pinched?30:95;
-      gx=900+(s.group?1:-1)*P3.split*Math.min(260,b.x*.6);gy=560+(s.group?25:-25)*P3.split;
+      radius=P3.merging?30+(P3.split*65):pinched?30:95;
+      var center=bloomLightCenter(s.group);gx=center.x;gy=center.y;
       angle=s.orbitA+P3.clock*.43*(s.group?1:-1);
       if(P3.splitReady && hand.secondary && performance.now()/1000-hand.secondary.at<.3){
         var palms=[hand.cursor,hand.secondary].sort(function(a,b){return a.x-b.x;});
@@ -1808,7 +1807,7 @@
         gy=clamp(P3.camera.y+(palm.y-H*.47)/p2Unit(),560-b.y*.7,560+b.y*.65);
       }
     }
-    if(P3.beat===3){radius=pinched?30:140*(1+Math.sin((P3.rhythm.time/.9)*Math.PI)*.18);}
+    if(P3.beat===3)radius=pinched?30:140*(1+P3.pulse*.18);
     if(P3.beat===4){gx=900;gy=560+b.y*.62;}
     var age=P3.clock-(s.bloomBornAt==null?-100:s.bloomBornAt);
     if(age<1.5){gx=lerp(s.birthX,gx,clamp(age/1.5,0,1));gy=lerp(s.birthY,gy,clamp(age/1.5,0,1));radius*=clamp(age/1.5,.25,1);}
@@ -1843,18 +1842,17 @@
     var b=bloomBounds();P3.eatCooldown=Math.max(0,P3.eatCooldown-dt);
     P3.dust.forEach(function(d){
       d.x+=(d.vx+Math.sin(P3.clock+d.phase)*5)*dt;d.y+=d.vy*dt;
-      if(active&&d.edible){
-        var eater=Math.hypot(P3.leader.x-d.x,P3.leader.y-d.y)<110?{wx:P3.leader.x,wy:P3.leader.y,group:0,bloomColor:P3_PALETTE[0],size:1}:null,nearest=eater?Math.hypot(P3.leader.x-d.x,P3.leader.y-d.y):110;
+      if(active&&d.edible&&P3.collected<BLOOM_DUST_LIMIT){
+        var nearest=Math.hypot(P3.leader.x-d.x,P3.leader.y-d.y);
+        var eater=nearest<110?{wx:P3.leader.x,wy:P3.leader.y}:null;
+        nearest=Math.min(nearest,110);
         spirits.forEach(function(body){var distance=Math.hypot(body.wx-d.x,body.wy-d.y);if(distance<nearest){nearest=distance;eater=body;}});
         if(eater){
           var pull=g==='Gather'?3.5:2.2;
           d.x+=(eater.wx-d.x)*pull*dt;d.y+=(eater.wy-d.y)*pull*dt;
           if(Math.hypot(eater.wx-d.x,eater.wy-d.y)<19&&P3.eatCooldown<=0){
-            P3.collected++;P3.eatCooldown=.24;eater.flash=.8;
-            eater.sizeGoal=Math.min(1.45,(eater.sizeGoal||eater.size)+.035);
-            var total=Math.floor(Math.min(P3.collected,P3.feedGoal)*P3.budget[0]/P3.feedGoal)+Math.min(40,Math.floor(Math.max(0,P3.collected-P3.feedGoal)/3)),births=total-P3.feedBirths;
-            if(births>0){queueBloomBirth(births,eater.wx,eater.wy,eater.group,eater.bloomColor||P3_PALETTE[0],'feeding');P3.feedBirths=total;}
-            bloomRing(eater.wx,eater.wy,eater.bloomColor,'feeding');bloomSound('dust',P3.collected);
+            P3.collected++;P3.eatCooldown=.24;P3.pulse=.75;
+            bloomRing(P3.leader.x,P3.leader.y,P3_PALETTE[0]);bloomSound('dust',P3.collected);
             Object.assign(d,seedBloomDust(true,true));
           }
         }
@@ -1864,60 +1862,50 @@
   }
 
   function beginBloomFusion(centers) {
-    P3.mixed=1;P3.merging=false;P3.splitReady=false;
+    P3.merging=false;P3.splitReady=false;
     P3.mixedColor=[191,217,232]; // 共振光色，不再改变光灵体色。
     P3.fusion={x:(centers[0].x+centers[1].x)/2,y:(centers[0].y+centers[1].y)/2,
-      style:P3.mergeStyle,age:0,queued:false};
+      style:P3.mergeStyle,age:0};
     P3.pulse=.8;bloomSound('fusion',0);
     if(P3.mergeStyle==='surge'){
       spirits.forEach(function(s){var a=Math.atan2(s.wy-P3.fusion.y,s.wx-P3.fusion.x);s.wvx+=Math.cos(a)*70;s.wvy+=Math.sin(a)*70;});
     }
   }
-  function matureBloomSeed() {
-    var seed=P3.seeds.find(function(s){return !s.mature;});if(!seed)return;
-    var index=P3.seeds.indexOf(seed),pos=bloomSeedPosition(index);
-    seed.mature=true;seed.age=0;seed.progress=1;P3.rhythm.cooldown=.65;
-    var count=Math.floor(P3.budget[2]/3)+(index<P3.budget[2]%3?1:0);
-    queueBloomBirth(count,pos.x,pos.y,null,P3.mixedColor,'seed');
+  function matureBloomSeed(index) {
+    var seed=P3.seeds[index],pos=bloomSeedPosition(index),seedCount=P3.seeds.length;
+    seed.mature=true;seed.age=0;seed.progress=1;seed.pulse=1;
+    var bonus=Math.floor(P3.collected/BLOOM_DUST_PER_SPIRIT);
+    var count=BLOOM_SEED_BASE+Math.floor(bonus/seedCount)+(index<bonus%seedCount?1:0);
+    P3.births.push({remaining:count,x:pos.x,y:pos.y});
     bloomRing(pos.x,pos.y,P3.mixedColor,'seed');bloomSound('seed',index);P3.pulse=1;
   }
-  function updateBloomRhythm(dt,active,g) {
-    var r=P3.rhythm;if(!r)return;
+  function updateBloomHatch(dt,active,gesture) {
+    var hatch=P3.hatch;
     P3.seeds.forEach(function(s){if(s.mature)s.age+=dt;});
-    if(!active){r.confirmed=null;r.candidate=null;r.stable=0;r.inputGap=0;return;}
-    if(r.intro>0){r.intro=Math.max(0,r.intro-dt);r.candidate=null;r.stable=0;return;}
-    r.time+=dt;
-    var index=Math.floor(r.time/.9);
-    if(index!==r.index){r.index=index;P3.beatIndex=index;P3.pulse=.7;bloomTone();}
-    if(r.cooldown>0){r.cooldown=Math.max(0,r.cooldown-dt);r.candidate=null;r.stable=0;return;}
-    // 下一步始终按张、握、张、握推进；识别与落拍分开，漏拍后不要求追赶全局奇偶拍。
-    if(g!=='Gather'&&g!=='Disperse'){
-      r.inputGap=(r.inputGap||0)+dt;
-      if(r.inputGap>.18){r.candidate=null;r.stable=0;}
+    if(hatch.steps<2){
+      var expected=hatch.steps===0?'Gather':'Disperse';
+      hatch.stable=active&&gesture===expected?hatch.stable+dt:0;
+      if(hatch.stable>=.12){
+        hatch.steps++;hatch.stable=0;P3.pulse=1;
+        P3.seeds.forEach(function(seed){seed.progress=hatch.steps*.4;});
+        bloomSound('pulse',hatch.steps-1);
+      }
       return;
     }
-    r.inputGap=0;
-    if(g===r.candidate)r.stable+=dt;else{r.candidate=g;r.stable=dt;}
-    if(r.stable<.08||g===r.confirmed)return;
-    var current=P3.seeds.find(function(s){return !s.mature;});if(!current)return;
-    var nearest=Math.round(r.time/.9);
-    var needed=(r.steps||0)%2===0?'Gather':'Disperse';
-    if(g!==needed||Math.abs(r.time-nearest*.9)>.36||nearest===r.lastHitBeat)return;
-    r.confirmed=g;
-    r.lastHitBeat=nearest;r.steps=(r.steps||0)+1;P3.rhythmHits++;
-    current.progress=r.steps/4;current.pulse=.8;P3.pulse=.9;
-    if(r.steps===4){matureBloomSeed();r.steps=0;r.candidate=null;r.stable=0;}
+    hatch.elapsed+=dt;
+    while(hatch.nextSeed<P3.seeds.length&&hatch.elapsed>=.4+hatch.nextSeed*BLOOM_SEED_INTERVAL){
+      matureBloomSeed(hatch.nextSeed++);
+    }
   }
   function updatePhase3(dt) {
     P3.clock+=dt;P3.beatClock+=dt;bloomMix=clamp(bloomMix+dt/5.5,0,1);
-    P3.nurseryVisibility+=((P3.beat>1?.12:1)-P3.nurseryVisibility)*(1-Math.exp(-dt*1.5));
     if(bloomMix===1)bloomBackdrop=null;
     if(bloomExitRocks){
       bloomExitRocks.age+=dt;
       if(bloomExitRocks.age>=3.6)bloomExitRocks=null;
     }
     var active=dt>0&&hand.present&&bloomMix>.85,g=active?bloomGesture():'Neutral';
-    if(active){P3.inputMissingFor=0;P3.activeTime+=dt;updateBloomInput(dt);}
+    if(active){P3.inputMissingFor=0;updateBloomInput(dt);}
     else{
       P3.inputMissingFor+=dt;P3.path=[];P3.inputLast=null;P3.inputSpeed=0;P3.returnPeak=0;
       // 短暂丢帧暂停输入，保留分群起点和已完成的游开；重新入镜后继续。
@@ -1937,29 +1925,24 @@
     P3.frameShift={x:(oldX-P3.camera.x)*p2Unit(),y:(oldY-P3.camera.y)*p2Unit()};
 
     updateBloomDust(dt,P3.beat===1&&active,g);
-    if(P3.beat===1&&active)P3.feedClock+=dt;
+    if(P3.beat===1&&active)P3.chargeTime+=dt;
+    if(P3.merging)P3.split=Math.max(0,P3.split-dt*(P3.mergeStyle==='surge'?1.2:.75));
     spirits.forEach(function(s){updateBloomSpirit(s,dt);});
     var centers=bloomCentroids(),separation=Math.hypot(centers[0].x-centers[1].x,centers[0].y-centers[1].y);
     P3.separation=separation;P3.centers=centers;
-    if(P3.beat===2&&P3.split>.6&&separation>150)P3.separated=true;
-    if(active&&P3.beat===2&&P3.merging&&P3.split<.24&&separation<200){
-      var touch=false;
-      for(var i=0;i<spirits.length&&!touch;i++)for(var j=i+1;j<spirits.length;j++){
-        if(spirits[i].group!==spirits[j].group&&Math.hypot(spirits[i].wx-spirits[j].wx,spirits[i].wy-spirits[j].wy)<42){touch=true;break;}
-      }
-      if(touch)beginBloomFusion(centers);
+    if(P3.beat===2&&P3.split>.6&&separation>150&&!P3.separated){
+      P3.separated=true;
+      centers.forEach(function(center,index){bloomRing(center.x,center.y,P3_PALETTE[index?2:0]);});
     }
-    if(P3.fusion && P3.beat===2 && active){
+    if(P3.merging&&P3.split<.12&&(separation<130||P3.clock-P3.mergeStarted>2))beginBloomFusion(centers);
+    if(P3.fusion && P3.beat===2){
       P3.fusion.age+=dt;
-      if(P3.fusion.age>1.8&&!P3.fusion.queued){
-        P3.fusion.queued=true;queueBloomBirth(P3.budget[1],P3.fusion.x,P3.fusion.y,null,P3.mixedColor,'fusion');
-      }
-      if(P3.fusion.age>4.2&&!P3.births.length)setBloomBeat(3);
+      if(P3.fusion.age>=3.2)setBloomBeat(3);
     }
-    if(P3.beat===3)updateBloomRhythm(dt,active,g);
-    updateBloomBirths(dt,active);
-    if(active&&P3.beat===1&&P3.feedClock>=P3.feedDuration&&P3.collected>=P3.feedGoal&&!P3.births.length)setBloomBeat(2);
-    if(P3.beat===3&&P3.seeds.every(function(s){return s.mature;})&&!P3.births.length&&spirits.length>=P3.target){
+    if(P3.beat===3)updateBloomHatch(dt,active,g);
+    updateBloomBirths(dt);
+    if(active&&P3.beat===1&&(P3.chargeTime>=BLOOM_CHARGE_SECONDS||P3.collected>=BLOOM_DUST_LIMIT))setBloomBeat(2);
+    if(P3.beat===3&&P3.hatch.nextSeed===P3.seeds.length&&!P3.births.length){
       P3.complete=true;setBloomBeat(4);P3.pulse=1;
     }
     P3.pulse=Math.max(0,P3.pulse-dt*1.8);
@@ -1979,24 +1962,21 @@
   function updateBloomHud(active) {
     var cue='',progress='';
     if(P3.beat===1){
-      cue='带着光群游向光尘，靠近进食；张开手掌可加快吸收';
-      progress='光尘 '+P3.collected+' · 保底光尘 '+P3.feedGoal+' · 进食余时 '+Math.ceil(Math.max(0,P3.feedDuration-P3.feedClock))+'秒 · 光灵 '+spirits.length;
+      cue='引导火种靠近浅蓝光尘，为种子蓄光；张开手掌可吸得更快';
+      progress='蓄光 '+P3.collected+' / '+BLOOM_DUST_LIMIT+' · 余 '+Math.ceil(Math.max(0,BLOOM_CHARGE_SECONDS-P3.chargeTime))+' 秒';
     }else if(P3.beat===2){
-      cue=P3.fusion?(P3.fusion.style==='surge'?'两道光带交汇，共振种子沿螺旋舒展':'两群微光相遇，共振种子正在诞生'):
-        P3.merging?'让两群微光靠近，等待它们真正相遇':P3.splitReady?
-        (P3.separated?(P3.splitMode==='dual'?'双手缓缓靠近，让两群微光交融':'把手掌往回移，让两群微光合拢'):'青蓝与金色正在游开，稍等它们形成双群'):
-        '单手向一侧移动一小段即可分群，再往回移让光群合拢。也可用双手分开、靠拢';
-      progress=P3.fusion?(P3.fusion.style==='surge'?'螺旋交汇':'柔和交融'):
-        P3.splitReady?(P3.separated?'双群已分开 · 等待合拢':'分群已响应 · 正在游开'):'分群相遇 · 孕育共振种子';
+      var lights=P3.startCount<2?'两道光带':'两群微光';
+      cue=P3.fusion?'共振种子正在成形':P3.merging?'合拢成功，'+lights+'正在交汇':
+        !P3.splitReady?'把手掌向一侧移，让'+lights+'分开；也可以把双手分开':
+        !P3.separated?'稍等，'+lights+'正在分开':
+        P3.splitMode==='dual'?'把双手靠近，让'+lights+'合拢':'把手掌往回移，让'+lights+'合拢';
     }else if(P3.beat===3){
-      var r=P3.rhythm,mature=P3.seeds.filter(function(s){return s.mature;}).length;
-      cue=r.intro>0?'跟随节拍：张手、握拳、张手、握拳，每枚种子两次开合':
-        r.cooldown>0?'一枚种子舒展开了，新的光灵正在加入':
-        (r.candidate===((r.steps||0)%2===0?'Gather':'Disperse')&&r.stable>=.08?'动作已识别，跟随下一次亮点落拍':'跟随亮点'+((r.steps||0)%2===0?'张开手掌':'轻轻握拳'))+' · 每枚两次开合';
-      progress='共振 '+mature+' / 3 · 本枚节拍 '+(r.steps||0)+' / 4 · 光灵 '+spirits.length+' · 保底 '+P3.target;
-    }else{cue='光尘渐息，让新生的微光汇向深处';progress='光灵 '+spirits.length+' · 繁衍完成';}
-    if(bloomMix<.85)cue='海盆渐渐展开，带着光群游向飘落的光尘';
-    else if(!active&&P3.beat!==4)cue=P3.beat===2?'请将手掌放回画面，分群进度会保留':'请将手掌放回画面，进食与种子进度会保留';
+      cue=P3.hatch.steps===0?'张开手掌，唤醒种子':P3.hatch.steps===1?'轻轻握拳，种子会依次绽放':'种子依次绽放，新光灵正在加入';
+      progress='绽放 '+P3.hatch.nextSeed+' / '+P3.seeds.length;
+    }else{cue='新生的微光正与光群汇合';progress='带回 '+P3.startCount+' 只 · 孵化 '+P3.hatchedCount+' 只';}
+    if(bloomMix<.85)cue='海盆渐渐展开，带着火种游向飘落的光尘';
+    else if(!active&&(P3.beat===1||(P3.beat===2&&!P3.merging&&!P3.fusion)||(P3.beat===3&&P3.hatch.steps<2)))
+      cue='请将手掌放回画面，进度会保留';
     herdCue.textContent=cue;herdProgress.textContent=progress;
     herdHud.classList.toggle('quiet',P3.beat===4&&P3.beatClock>8);
   }
@@ -2037,12 +2017,17 @@
     var fade=easeInOutCubic(bloomMix),u=p2Unit(),dustFade=fade*(P3.beat===4?1-P3.completion:1);
     P3.dust.forEach(function(d){
       var s=bloomScreen(d.x,d.y),r=d.size*Math.max(.6,u);
-      var a=(.55+.45*Math.sin(P3.clock*1.3+d.phase))*dustFade*(d.edible?1:.35);
-      p.noStroke();p.fill(255,243,214,12*a);p.circle(s.x,s.y,r*7);
-      p.fill(d.edible?255:156, d.edible?243:192,d.edible?214:215,155*a);p.circle(s.x,s.y,r*1.5);
+      var a=(.55+.45*Math.sin(P3.clock*1.3+d.phase))*dustFade*(d.edible&&P3.beat===1?1:.35);
+      p.noStroke();p.fill(166,222,255,15*a);p.circle(s.x,s.y,r*7);
+      p.fill(160,d.edible?224:192,245,155*a);p.circle(s.x,s.y,r*1.5);
     });
 
     var center=bloomScreen(P3.leader.x,P3.leader.y);
+    if(P3.beat===1&&P3.collected>0){
+      var chargeRadius=(37+P3.pulse*4)*u;
+      p.noFill();p.strokeWeight(Math.max(1,1.4*u));p.stroke(153,221,250,115*fade);
+      p.arc(center.x,center.y,chargeRadius*2,chargeRadius*2,-Math.PI/2,-Math.PI/2+2*Math.PI*Math.min(.999,P3.collected/BLOOM_DUST_LIMIT));
+    }
     if(P3.beat===1&&P3.vortex>.02){
       p.noFill();p.strokeWeight(Math.max(.6,u));
       for(var k=0;k<4;k++){
@@ -2054,7 +2039,19 @@
         }p.endShape();
       }
     }
-    if(P3.beat===2&&P3.split>.1&&!P3.fusion&&P3.centers){
+    if(P3.beat===2&&!P3.fusion&&P3.centers&&P3.startCount<2){
+      P3.centers.forEach(function(c,i){
+        var q=bloomScreen(c.x,c.y),color=P3_PALETTE[i?2:0],side=i?1:-1;
+        var glow=(.45+P3.split*.55)*fade;
+        p.noFill();p.strokeWeight(Math.max(1,2.5*u));p.stroke(color[0],color[1],color[2],145*glow);
+        p.beginShape();
+        for(var j=0;j<=22;j++){
+          var t=j/22;
+          p.vertex(lerp(center.x,q.x,t),lerp(center.y,q.y,t)+side*Math.sin(t*Math.PI)*(14+28*P3.split)*u);
+        }
+        p.endShape();p.noStroke();p.fill(color[0],color[1],color[2],190*glow);p.circle(q.x,q.y,7*u);
+      });
+    }else if(P3.beat===2&&P3.split>.1&&!P3.fusion&&P3.centers){
       P3.centers.forEach(function(c,i){
         var q=bloomScreen(c.x,c.y),color=i?P3_PALETTE[2]:P3_PALETTE[0];
         p.noFill();p.stroke(color[0],color[1],color[2],35*P3.split*fade);p.strokeWeight(Math.max(.6,u));
@@ -2064,9 +2061,9 @@
         }p.endShape();
       });
     }
-    if(P3.fusion&&P3.fusion.age<4.2&&P3.beat===2){
+    if(P3.fusion&&P3.beat===2){
       var f=P3.fusion,q=bloomScreen(f.x,f.y),color=P3.mixedColor;
-      var env=Math.sin(clamp(f.age/4.2,0,1)*Math.PI)*fade;
+      var env=Math.sin(clamp(f.age/3.2,0,1)*Math.PI)*fade;
       drawBloomAura(p,q.x,q.y,(22+f.age*7)*u,color,env*70);
       p.noFill();p.strokeWeight(Math.max(.75,u));
       if(f.style==='surge'){
@@ -2085,7 +2082,7 @@
         });
       }
     }
-    var seedFade=P3.beat===2&&P3.fusion?clamp((P3.fusion.age-1.8)/1.5,0,1):P3.beat===3?1:0;
+    var seedFade=P3.beat===2&&P3.fusion?clamp((P3.fusion.age-1.6)/1.6,0,1):P3.beat===3?1:0;
     if(seedFade>0)P3.seeds.forEach(function(seed,i){
       var pos=bloomSeedPosition(i),q=bloomScreen(pos.x,pos.y),color=P3.mixedColor;
       var breathe=.8+.2*Math.sin(P3.clock*1.5+i*2),opening=seed.mature?clamp(seed.age/1.5,0,1):0;
@@ -2095,16 +2092,6 @@
       p.ellipse(q.x,q.y,(20+opening*25)*u,(32+opening*30)*u);
       p.noStroke();p.fill(240,250,245,145*a);p.circle(q.x,q.y,(5+seed.progress*2)*u);
     });
-    if(P3.beat===3){
-      var r=P3.rhythm,spread=.8+.2*Math.cos(r.time/.9*Math.PI),radius=(35+spread*14)*u;
-      p.noFill();p.stroke(P3.mixedColor[0],P3.mixedColor[1],P3.mixedColor[2],(22+P3.pulse*45)*fade);
-      p.strokeWeight(Math.max(.7,u));p.ellipse(center.x,center.y,radius*2,radius*1.55);
-      for(var i=0;i<4;i++){
-        var a=-Math.PI/2+i*Math.PI/2; p.noStroke();
-        p.fill(220,239,242,(i===(r.steps||0)?150:35)*fade);
-        p.circle(center.x+Math.cos(a)*(radius+9*u),center.y+Math.sin(a)*(radius+9*u)*.78,Math.max(2.5,4*u));
-      }
-    }
     p.noFill();P3.rings.forEach(function(r){
       var q=bloomScreen(r.x,r.y),a=(1-r.age/2)*fade;
       p.stroke(r.color[0],r.color[1],r.color[2],55*a);p.strokeWeight(Math.max(.6,u));
@@ -2250,7 +2237,7 @@
     if(P4.beat!==3)return;
     Journey.completedAt=performance.now()/1000;
     var elapsed=Journey.startedAt?Math.max(0,Math.round(Journey.completedAt-Journey.startedAt)):0;
-    P4.stats={awakened:Journey.woken,gaps:P2.passedGaps,shadows:P2.shadowCount,
+    P4.stats={awakened:Journey.woken,gaps:P2.passedGaps,shadows:P2.shadowCount,survivors:P3.startCount,hatched:P3.hatchedCount,
       population:spirits.length,seconds:elapsed,narrow:P2.route===1};
     P4.finishReason=reason;setAscensionBeat(4);ascensionSound(3,true);stopAscensionMic();
     herdHud.hidden=true;document.getElementById('ascension-mic').hidden=true;
@@ -2258,6 +2245,7 @@
     document.getElementById('ending-gaps').textContent=P4.stats.gaps+' 道';
     document.getElementById('ending-shadows').textContent=P4.stats.shadows+' 次';
     document.getElementById('ending-population').textContent=P4.stats.population+' 只';
+    document.getElementById('ending-breakdown').textContent='带回 '+P4.stats.survivors+' 只 ＋ 孵化 '+P4.stats.hatched+' 只';
     document.getElementById('ending-duration').textContent='这一程 · '+Math.floor(elapsed/60)+' 分 '+elapsed%60+' 秒';
     document.getElementById('ending-badge').hidden=!P4.stats.narrow;
   }
@@ -3220,7 +3208,7 @@
   });
   document.getElementById("bloom-sound").addEventListener("click",function(){
     bloomAudioEnabled=!bloomAudioEnabled;if(bloomAudioEnabled)prepareBloomAudio();
-    this.textContent=(scene===SCENE.ASCEND?'旅程声音：':'节拍声音：')+(bloomAudioEnabled?'开':'关');
+    this.textContent='旅程声音：'+(bloomAudioEnabled?'开':'关');
     this.setAttribute("aria-pressed",String(bloomAudioEnabled));
   });
   document.getElementById('ascension-mic').addEventListener('click',enableAscensionMic);
@@ -3247,7 +3235,7 @@
         progress: P2.progress, gaps: P2.passedGaps, dust: P2.dustBonus,
         leader: P2.leader && { x: P2.leader.x, y: P2.leader.y },
         camera: { x: P2.camera.x, y: P2.camera.y }, blocked: P2.blocked,
-        shadows: P2.shadowCount, shadowPass: P2.shadow ? P2.shadow.pass : 0,
+        shadows: P2.shadowCount, shadowPass: P2.shadow ? P2.shadow.pass : 0, shieldTime:P2.shieldTime, lost:P2.lost,
         assetsReady: P2Art.ready, assetsFailed: P2Art.failed,
         spriteCount: Object.keys(P2Art.images).length, world: P2_CHANNEL_LAYOUT.world,
         dustByRoute: [0, 1].map(function (ri) { return P2.dust.filter(function (d) { return d.route === ri && !d.taken; }).length; }),
@@ -3260,21 +3248,20 @@
     setCategory: function (c) { hand.debugCategory = c; },
     lock: function (v) { hand.debugLock = !!v; },
     setTimeScale: function (k) { TIME_SCALE = clamp(k, 0, 12); },
-    p3: function(){return {beat:P3.beat,collected:P3.collected,mixed:P3.mixed,split:P3.split,
-      vortex:P3.vortex,rhythmHits:P3.rhythmHits,complete:P3.complete,target:P3.target,
+    p3: function(){return {beat:P3.beat,collected:P3.collected,split:P3.split,
+      vortex:P3.vortex,complete:P3.complete,
       count:spirits.length,clock:P3.clock,blend:bloomMix,assetsReady:P3Art.ready,
       p5Ready:!!bloomP5,p5Drawn:!!bloomFx,leader:{x:P3.leader.x,y:P3.leader.y},
       camera:{x:P3.camera.x,y:P3.camera.y},colors:spirits.map(function(s){return s.bloomColor;}),
-      dustCount:P3.dust.length,version:7,feedClock:P3.feedClock,feedDuration:P3.feedDuration,limit:P3.limit,feedGoal:P3.feedGoal,feedBirths:P3.feedBirths,startCount:P3.startCount,budget:P3.budget.slice(),
+      dustCount:P3.dust.length,version:8,chargeTime:P3.chargeTime,chargeDuration:BLOOM_CHARGE_SECONDS,chargeLimit:BLOOM_DUST_LIMIT,
+      startCount:P3.startCount,hatchedCount:P3.hatchedCount,
       pending:P3.births.reduce(function(sum,b){return sum+b.remaining;},0),
-      nurseries:P3.nurseries.map(function(n){var q=bloomScreen(n.x,n.y);return {x:n.x,y:n.y,sx:q.x,sy:q.y,dust:n.dust,energy:n.energy,state:n.state,assist:n.assist};}),
       seeds:P3.seeds.map(function(s){return {mature:s.mature,progress:s.progress};}),
       separation:P3.separation||0,separated:P3.separated,mergeStyle:P3.mergeStyle,
       splitReady:P3.splitReady,splitMode:P3.splitMode,splitHold:P3.splitHold,
       splitAnchor:P3.splitAnchor&&{x:P3.splitAnchor.x,y:P3.splitAnchor.y},
       fusion:P3.fusion&&{style:P3.fusion.style,age:P3.fusion.age},
-      rhythm:P3.rhythm&&{time:P3.rhythm.time,index:P3.rhythm.index,phrase:P3.rhythm.phrase,assist:P3.rhythm.assist,
-        steps:P3.rhythm.steps,edges:P3.rhythm.assistEdges,failed:P3.rhythm.failed,intro:P3.rhythm.intro,cooldown:P3.rhythm.cooldown}};},
+      hatch:P3.hatch&&{steps:P3.hatch.steps,opened:P3.hatch.nextSeed}};},
     bloomBodies: function(){return spirits.map(function(s){return {x:s.wx,y:s.wy};});},
     p4:function(){return {beat:P4.beat,blend:P4.blend,charge:P4.charge,waves:P4.waves,
       armed:P4.armed,ascent:P4.ascent,finalHold:P4.finalHold,surface:P4.surface,
