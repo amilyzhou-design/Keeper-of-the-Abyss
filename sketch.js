@@ -937,7 +937,7 @@
      ============================================ */
   // 阶段二：自由游群、可上下探索的双水道、途中掠影与随机采尘。
   var P2 = {};
-  var P2Art = { images: {}, mask: null, ready: false, failed: false, fade: 0, loading: false };
+  var P2Art = { images: {}, mask: null, backdrop: null, ready: false, failed: false, fade: 0, loading: false };
   var P2_WORLD_W=4800, P2_WORLD_H=3200;
   // x、中心高度、向上开口、向下开口。两条路线各有两处避影湾。
   var P2_CHANNEL_LAYOUT={world:{width:P2_WORLD_W,height:P2_WORLD_H},routes:[
@@ -962,6 +962,9 @@
     {trigger:860,warning:2.05,spawn:1820,exit:690,duration:5.05,bay:1200,offset:218,rx:157,ry:78,sides:[-1,1]},
     {trigger:2630,warning:2.15,spawn:3620,turn:2960,exit:3960,duration:6.35,bay:2880,offset:218,rx:145,ry:75,sides:[1,-1]}
   ];
+  var P2_LINK_RADIUS=130;
+  var P2_CROSSING=[{x:1950,y:p2RouteAt(1950,0).y},{x:2030,y:1510},{x:2180,y:1740},
+    {x:2245,y:1970},{x:2370,y:p2RouteAt(2370,1).y}];
   var herdHud = document.getElementById("herd-hud");
   var herdTitle = document.getElementById("herd-title");
   var herdCue = document.getElementById("herd-cue");
@@ -972,7 +975,7 @@
       passedGaps: 0, dustBonus: 0, lost:0, shieldTime:0, shadow: null, shadowCount: 0, shadowWarning:null, lureUsed:false,
       pinchHold: 0, prevPinch: false, lure: null, ballT: 0, contracting:false, burstDone: false, icon: null,
       camera: { x: 0, y: 0 }, frameShift: { x: 0, y: 0 }, leader: null,
-      route: 0, routeLocked: false, routeChoice: -1, preview: false,
+      route: 0, routeLocked: false, routeChoice: -1, preview: false, inCrossing:false, crossed:false,
       completion: 0, cueClock: 0, assetWait: 0, progress: 0, blocked: false,
       dust: [], dustReady: false, dustFx: [], entrySlide:0, exitAge:0, exitSlide:0 };
     if (herdHud) herdHud.hidden = true;
@@ -1014,6 +1017,45 @@
   function p2RouteAt(x, routeIndex) {
     return p2SampleRoute(P2_CHANNEL_LAYOUT.routes[routeIndex == null ? P2.route : routeIndex].points, x);
   }
+  function p2LaneAt(x,y) {
+    for(var lane=0;lane<2;lane++){
+      var section=p2RouteAt(x,lane);
+      if(y>section.top+16&&y<section.bottom-16)return lane;
+    }
+    return -1;
+  }
+  function p2CrossingX(y) {
+    for(var i=1;i<P2_CROSSING.length;i++){
+      var a=P2_CROSSING[i-1],b=P2_CROSSING[i];
+      if(y<=b.y)return lerp(a.x,b.x,clamp((y-a.y)/(b.y-a.y),0,1));
+    }
+    return P2_CROSSING[P2_CROSSING.length-1].x;
+  }
+  function updateP2Crossing() {
+    var leader=P2.leader,lane=p2LaneAt(leader.x,leader.y);
+    var atOpening=Math.abs(leader.x-p2CrossingX(leader.y))<P2_LINK_RADIUS+12;
+    if(lane<0&&atOpening){P2.inCrossing=true;return;}
+    if(P2.inCrossing&&lane!==-1){
+      P2.inCrossing=false;
+      if(lane!==P2.route){P2.route=lane;P2.routeChoice=lane;P2.crossed=true;setHerdBeat(2);}
+    }
+  }
+  function p2CrossingTarget(s) {
+    var lane=p2LaneAt(s.wx,s.wy);
+    if(lane===P2.route&&!P2.inCrossing)return null;
+    var nearLink=Math.abs(s.wx-p2CrossingX(s.wy))<P2_LINK_RADIUS+35;
+    if(!nearLink&&!P2.inCrossing&&!P2.crossed)return null;
+    var goal=P2.inCrossing?P2.leader.y:P2_CROSSING[P2.route?P2_CROSSING.length-1:0].y;
+    if(lane>=0){
+      var mouth=P2_CROSSING[lane?P2_CROSSING.length-1:0];
+      if(Math.abs(s.wx-mouth.x)>86){
+        var seek=s.wx+clamp(mouth.x-s.wx,-125,125);
+        return {x:seek,y:p2RouteAt(seek,lane).y,crossing:true};
+      }
+    }
+    var y=s.wy+clamp(goal-s.wy,-110,110);
+    return {x:p2CrossingX(y),y:y,crossing:true};
+  }
   function traceP2Bank(path,points,key,reverse,offset) {
     for(var i=0;i<points.length;i++){
       var p=points[reverse?points.length-1-i:i];
@@ -1030,6 +1072,7 @@
     var c = document.createElement("canvas"); c.width = 1920; c.height = 1280;
     var mc = c.getContext("2d", { willReadFrequently: true });
     mc.scale(c.width/P2_WORLD_W,c.height/P2_WORLD_H);
+    mc.save();
     mc.clip(land);
     mc.fillStyle='#081322';mc.fillRect(0,0,P2_WORLD_W,P2_WORLD_H);
     mc.globalAlpha=.83;mc.drawImage(image,0,0,P2_WORLD_W,P2_WORLD_H);mc.globalAlpha=1;
@@ -1049,10 +1092,55 @@
         mc.quadraticCurveTo((p.x+end.x)*.5,(p[key]+end[key])*.5+offset*1.16,end.x,end[key]+offset*.65);mc.stroke();
       }
     });
+    var link=new Path2D(),first=P2_CROSSING[0],last=P2_CROSSING[P2_CROSSING.length-1];
+    link.moveTo(first.x,first.y);
+    for(var y=first.y+12;y<last.y;y+=12){
+      link.lineTo(p2CrossingX(y)+Math.sin(y*.049)*8+Math.sin(y*.11)*3,y);
+    }
+    link.lineTo(last.x,last.y);
+    mc.lineCap='round';mc.lineJoin='round';
+    mc.strokeStyle='#759bad42';mc.lineWidth=P2_LINK_RADIUS*2+23;mc.stroke(link);
+    mc.restore();
+    mc.globalCompositeOperation='destination-out';
+    mc.lineCap='round';mc.lineJoin='round';
+    mc.strokeStyle='#fff';mc.lineWidth=P2_LINK_RADIUS*2;mc.stroke(link);
     var rgba = mc.getImageData(0, 0, c.width, c.height).data, alpha = new Uint8Array(c.width * c.height);
     for (var i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3];
     P2Art.images.reef = c;
     P2Art.mask = { width: c.width, height: c.height, alpha: alpha };
+  }
+
+  function prepareP2Silhouette(image,tint,detail,footTint) {
+    // 用着色表示距离。实体内部接近不透明，水彩边缘仍然保留柔和的透明度。
+    var plate=document.createElement('canvas');plate.width=image.width;plate.height=image.height;
+    var dc=plate.getContext('2d',{willReadFrequently:true});dc.drawImage(image,0,0);
+    var pixels=dc.getImageData(0,0,plate.width,plate.height),data=pixels.data;
+    var width=plate.width,height=plate.height,feet=null;
+    if(footTint){
+      // 找各柱脚本来的高度，免得水雾在同一水平线上截断高低不一的轮廓。
+      feet=new Uint16Array(width);
+      for(var x=0;x<width;x++){
+        for(var y=height-1;y>=height*.67;y--){
+          if(data[(y*width+x)*4+3]>=128){feet[x]=y;break;}
+        }
+      }
+    }
+    for(var row=0;row<height;row++)for(var col=0;col<width;col++){
+      var i=(row*width+col)*4,alpha=data[i+3];
+      if(!alpha)continue;
+      var fog=0;
+      if(feet&&feet[col]){
+        var depth=height*(.17+.026*Math.sin(col*.012));
+        fog=easeInOutCubic(clamp((row-feet[col]+depth)/depth,0,1));
+      }
+      for(var channel=0;channel<3;channel++){
+        var ink=lerp(tint[channel],data[i+channel],detail);
+        data[i+channel]=footTint?lerp(ink,footTint[channel],fog*.82):ink;
+      }
+      var opacity=clamp((alpha-8)/183,0,1);
+      data[i+3]=255*opacity*opacity*(3-2*opacity)*(1-fog*.98);
+    }
+    dc.putImageData(pixels,0,0);return plate;
   }
 
   function initPhase2Art() {
@@ -1063,8 +1151,11 @@
         var image = new Image();
         image.onload = function () {
           try {
-            P2Art.images[key] = image;
-            if (key === "reef") buildP2Terrain(image);
+            if(key==='reef')buildP2Terrain(image);
+            else if(key==='far')P2Art.images[key]=prepareP2Silhouette(image,[8,28,47],.57,[5,19,36]);
+            else if(key==='arches')P2Art.images[key]=prepareP2Silhouette(image,[13,46,65],.68,[5,25,43]);
+            else if(key==='front')P2Art.images[key]=prepareP2Silhouette(image,[5,14,29],.69);
+            else P2Art.images[key]=image;
             resolve();
           } catch (error) { reject(error); }
         };
@@ -1115,35 +1206,58 @@
       P2.exitSlide*easeInOutCubic(clamp(P2.exitAge/3.6,0,1)))*p2Unit();
   }
 
-  function drawP2Plate(image,depth,opacity,verticalAnchor) {
+  function drawP2Plate(image,depth,verticalAnchor,fitPortrait) {
     var u=p2Unit(),scale=Math.max((W+P2_WORLD_W*depth*u)/image.width,(H+P2_WORLD_H*depth*u*.4)/image.height);
+    if(fitPortrait&&W/H<.8){
+      // 石柱分布在画幅两侧。竖屏保留两侧构图，水体仍铺满整屏。
+      scale=Math.min(scale,W*(1.17+depth)/image.width);
+      var sw=image.width*scale,sh=image.height*scale;
+      var sx=(W-sw)*.5-(P2.camera.x-P2_WORLD_W*.5)*u*depth;
+      var sy=H*.53-sh*verticalAnchor-(P2.camera.y-P2_WORLD_H*.5)*u*depth*.3;
+      ctx.drawImage(image,clamp(sx,W-sw,0),sy,sw,sh);
+      return;
+    }
     var w=image.width*scale,h=image.height*scale;
     var x=(W-w)*.5-(P2.camera.x-P2_WORLD_W*.5)*u*depth;
     var y=(H-h)*verticalAnchor-(P2.camera.y-P2_WORLD_H*.5)*u*depth*.4;
-    ctx.globalAlpha=opacity;
-    ctx.drawImage(image,x,y,w,h);
+    // 背景画幅始终盖住画面，尤其是岩壁还在画面外的选道时刻。
+    ctx.drawImage(image,clamp(x,W-w,0),clamp(y,H-h,0),w,h);
   }
-  function drawP2Foreground() {
-    if(scene!==SCENE.HERD||!P2Art.ready||morphT<.001)return;
-    ctx.save();ctx.globalCompositeOperation='source-over';
-    drawP2Plate(P2Art.images.front,.09,.38*P2Art.fade*(1-.7*clamp(P2.exitAge/3.6,0,1)),.84);
-    ctx.restore();
-  }
-  function drawFarReefs() {
-    if(scene!==SCENE.HERD||!P2Art.ready||morphT<.001)return;
-    var fade=easeInOutCubic(morphT)*P2Art.fade,u=p2Unit();
-    ctx.save();ctx.globalCompositeOperation='source-over';
-    drawP2Plate(P2Art.images.base,.012,.68*fade,.52);
-    drawP2Plate(P2Art.images.far,.035,.30*fade,.92);
-    // 弥散的墨蓝雾位于远景与石拱之间，和相机缓慢错开。
-    ctx.globalAlpha=fade;
+  function paintP2Backdrop() {
+    var u=p2Unit();
+    ctx.save();ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;
+    drawP2Plate(P2Art.images.base,.012,.52);
+    var water=ctx.createLinearGradient(0,0,W*.23,H);
+    water.addColorStop(0,'rgba(6,35,53,.08)');
+    water.addColorStop(.43,'rgba(4,25,49,.07)');
+    water.addColorStop(.77,'rgba(6,19,37,.22)');
+    water.addColorStop(1,'rgba(4,13,27,.43)');
+    ctx.fillStyle=water;ctx.fillRect(0,0,W,H);
+    // 水雾在遗迹之后，石拱与珊瑚的实体颜色不会透出后方形状。
     var x=W*.39-(P2.camera.x-2100)*u*.055,y=H*.44-(P2.camera.y-1600)*u*.026;
     var mist=ctx.createRadialGradient(x,y,0,x,y,Math.max(W,H)*.66);
-    mist.addColorStop(0,'rgba(87,137,163,.19)');mist.addColorStop(.6,'rgba(67,106,140,.065)');mist.addColorStop(1,'rgba(67,106,140,0)');
+    mist.addColorStop(0,'rgba(21,123,155,.18)');mist.addColorStop(.6,'rgba(15,77,116,.065)');mist.addColorStop(1,'rgba(15,77,116,0)');
     ctx.fillStyle=mist;ctx.fillRect(0,0,W,H);
-    drawP2Plate(P2Art.images.arches,.065,.26*fade,.70);
+    drawP2Plate(P2Art.images.far,.035,.92,true);
+    // 遗迹之间几束窄光随相机错开，给大面积深色留白补一点纵深。
+    var thread=ctx.createLinearGradient(0,0,0,H);
+    thread.addColorStop(0,'rgba(59,179,212,0)');thread.addColorStop(.28,'rgba(72,184,215,.16)');
+    thread.addColorStop(.67,'rgba(38,129,173,.07)');thread.addColorStop(1,'rgba(38,129,173,0)');
+    ctx.fillStyle=thread;
+    for(var k=0;k<10;k++){
+      var lane=((k*.381966+.17)%1)*W-(P2.camera.x-2400)*u*.035;
+      if(lane<0||lane>W)continue;
+      var top=H*(.04+(k%5)*.083),length=H*(.37+(k%4)*.115);
+      ctx.fillRect(lane,top,Math.max(.65,u*(1+(k%3)*.65)),length);
+    }
+    drawP2Plate(P2Art.images.arches,.065,.70,true);
+    var floor=ctx.createLinearGradient(0,H*.59,0,H);
+    floor.addColorStop(0,'rgba(6,25,44,0)');floor.addColorStop(.48,'rgba(6,25,44,.09)');
+    floor.addColorStop(1,'rgba(5,17,31,.35)');
+    ctx.fillStyle=floor;ctx.fillRect(0,H*.59,W,H*.41);
+    drawP2Plate(P2Art.images.front,.09,.84);
     // 独立水中微粒，画在岩壁之后。它们和金色可拾取光尘容易区分。
-    ctx.globalAlpha=.44*fade;
+    ctx.globalAlpha=.44;
     for(var i=0;i<38;i++){
       var mx=(W+36)*((i*.61803399)%1)-(P2.camera.x-2400)*u*.16;
       var my=(H+36)*((i*.41237)%1)-(P2.camera.y-1600)*u*.10+Math.sin(sceneClock*.32+i)*12;
@@ -1151,6 +1265,18 @@
       ctx.fillStyle=i%5===0?'#85aac6':'#426780';ctx.beginPath();ctx.arc(mx,my,i%5===0?1.65:.75,0,Math.PI*2);ctx.fill();
     }
     ctx.restore();
+  }
+  function drawFarReefs() {
+    if(scene!==SCENE.HERD||!P2Art.ready||morphT<.001)return;
+    var fade=easeInOutCubic(morphT)*P2Art.fade;
+    if(fade>=.999){paintP2Backdrop();return;}
+    // 入场时先按正常遮挡关系合成，再统一淡入。
+    var backdrop=P2Art.backdrop||(P2Art.backdrop=document.createElement('canvas'));
+    var width=Math.ceil(W),height=Math.ceil(H);
+    if(backdrop.width!==width||backdrop.height!==height){backdrop.width=width;backdrop.height=height;}
+    var destination=ctx;
+    ctx=backdrop.getContext('2d');paintP2Backdrop();ctx=destination;
+    ctx.save();ctx.globalAlpha=fade;ctx.drawImage(backdrop,0,0,W,H);ctx.restore();
   }
 
   // 从主礁石透明度直接建立碰撞，禁止把水道再近似成竖直矩形。
@@ -1209,9 +1335,10 @@
     P2.dustReady = true;
   }
 
-  function p2Shelter(pass) {
+  function p2Shelter(pass,route) {
+    if(route==null)route=P2.route;
     var encounter=P2_ENCOUNTERS[pass-1];
-    return {x:encounter.bay,y:p2RouteAt(encounter.bay).y+encounter.offset*encounter.sides[P2.route],
+    return {x:encounter.bay,y:p2RouteAt(encounter.bay,route).y+encounter.offset*encounter.sides[route],
       rx:encounter.rx,ry:encounter.ry};
   }
   function p2InsideShelter(x,y,bay) {
@@ -1233,12 +1360,14 @@
     }
     s.swimX = lerp(s.swimX, s.swimTX, Math.min(dt * 1.5, 1));
     s.swimY = lerp(s.swimY, s.swimTY, Math.min(dt * 1.5, 1));
+    var crossing=P2.routeLocked?p2CrossingTarget(s):null;
+    if(crossing){s.dustTarget=null;return crossing;}
     var compact = P2.ballT > 0;
     var x = P2.leader.x + s.swimX * (compact ? .1 : 1);
     var y = P2.leader.y + s.swimY * (compact ? .1 : 1) + Math.sin(nowS * 1.1 + s.wanderPh) * (compact ? 1.5 : 14);
     var encounter=P2.shadow||P2.shadowWarning;
-    if(encounter){
-      var bay=p2Shelter(encounter.pass);
+    if(encounter&&encounter.route===P2.route){
+      var bay=p2Shelter(encounter.pass,encounter.route);
       if(p2InsideShelter(P2.leader.x,P2.leader.y,bay)){
         x=lerp(bay.x,P2.leader.x,.55)+s.swimX*(compact?.1:.32);
         y=lerp(bay.y,P2.leader.y,.55)+s.swimY*(compact?.1:.22);
@@ -1276,9 +1405,10 @@
     var target = herdSwimTarget(s, dt, nowS), body = { x: s.wx, y: s.wy };
     s.hitCd = Math.max(0, s.hitCd - dt); s.straggleT = Math.max(0, s.straggleT - dt);
     s.fleeT = Math.max(0, s.fleeT - dt);
-    var compact=P2.ballT>0,pull=compact?5.5:2.3;
-    var desX = (target.x-s.wx)*pull+P2.scrollVX*.9;
-    var desY = (target.y-s.wy)*pull+P2.leaderVY*.9;
+    var compact=P2.ballT>0,pull=compact?5.5:target.crossing?4:2.3;
+    var leaderMotion=target.crossing?0:.9; // 过岔道的光灵沿开口前进，避免被另一侧的掌心横向拖进岩壁。
+    var desX = (target.x-s.wx)*pull+P2.scrollVX*leaderMotion;
+    var desY = (target.y-s.wy)*pull+P2.leaderVY*leaderMotion;
     if(P2.contracting)s.fleeT=0; // 再次握拳立即接管，松手时仍保留短暂的释放演出。
     var alignedX = 0, alignedY = 0, neighbors = 0;
     for (var i = 0; i < spirits.length; i++) {
@@ -1318,10 +1448,11 @@
     s.shadowDim += (dim - s.shadowDim) * Math.min(dt * 5, 1);
   }
 
-  function spawnShadow(pass) {
+  function spawnShadow(pass,route) {
+    if(route==null)route=P2.route;
     var encounter=P2_ENCOUNTERS[pass-1],x=encounter.spawn;
-    P2.shadow = { wx:x, wy:p2RouteAt(x).y, wrx:pass===1?248:285, wry:pass===1?113:142,
-      x:0,y:0,rx:0,ry:0,state:'sweep',pass:pass,age:0,chaseAge:0,fade:1 };
+    P2.shadow = { wx:x, wy:p2RouteAt(x,route).y, wrx:pass===1?248:285, wry:pass===1?113:142,
+      x:0,y:0,rx:0,ry:0,state:'sweep',pass:pass,route:route,age:0,chaseAge:0,facing:-1,pitch:0 };
     P2.burstDone=false;P2.cueClock=0;
   }
   function updateHerdPopulation(dt,active) {
@@ -1337,8 +1468,8 @@
       P2.dustFx.push({x:dust.x,y:dust.y,age:0,life:.6});
     });
     var sh=P2.shadow;
-    if(!sh||sh.fade<.35||P2.shieldTime>0)return;
-    var bay=p2Shelter(sh.pass);
+    if(!sh||P2.shieldTime>0)return;
+    var bay=p2Shelter(sh.pass,sh.route);
     spirits=spirits.filter(function(s){
       if(p2InsideShelter(s.wx,s.wy,bay))return true;
       // 只有实体腹部接触造成死亡，外围柔暗影不作为致死范围。
@@ -1355,23 +1486,54 @@
     }
     if (P2.lure) { var p = p2Screen(P2.lure.wx, P2.lure.wy); P2.lure.x = p.x; P2.lure.y = p.y; }
   }
+  function retireP2Shadow(sh,direction) {
+    sh.state='retreat';sh.exitDir=direction;
+    P2.icon=null;P2.pinchHold=0;P2.prevPinch=false;P2.cueClock=0;
+  }
+
+  function advanceP2Retreat(sh,dt) {
+    sh.age+=dt;
+    sh.wx+=sh.exitDir*580*dt;
+    var targetY=p2RouteAt(sh.wx,sh.route).y+Math.sin(sh.age*1.9)*19;
+    sh.wy+=(targetY-sh.wy)*Math.min(dt*3,1);
+    sh.facing+=(sh.exitDir-sh.facing)*(1-Math.exp(-dt*6));
+    sh.pitch*=Math.exp(-dt*3);
+    var screenX=p2Screen(sh.wx,sh.wy).x,reach=sh.wrx*p2Unit()*1.75+32;
+    if(sh.exitDir<0?screenX+reach<0:screenX-reach>W){
+      P2.shadow=null;P2.lure=null;P2.shadowCount++;P2.cueClock=0;
+    }
+    projectP2Encounter();
+  }
+
+  function moveP2Lure(dt) {
+    var lure=P2.lure;if(!lure)return;
+    var dx=435*dt,body={x:lure.wx,y:lure.wy};
+    lure.age+=dt;lure.life-=dt;
+    var target=p2RouteAt(lure.wx+dx),ty=target.y-P2_ENCOUNTERS[1].sides[P2.route]*55;
+    p2Move(body,dx,clamp(ty-lure.wy,-420*dt,420*dt),4);
+    lure.wx=body.x;lure.wy=body.y;
+    if(lure.life<=0)P2.lure=null;
+  }
+
   function updateShadow(dt) {
     var sh=P2.shadow;
-    if(!sh&&!P2.shadowWarning&&P2.shadowCount<P2_ENCOUNTERS.length&&P2.leader.x>=P2_ENCOUNTERS[P2.shadowCount].trigger){
-      P2.shadowWarning={age:0,pass:P2.shadowCount+1};P2.cueClock=0;P2.pinchHold=0;P2.prevPinch=false;
+    if(sh&&sh.state==='retreat'){moveP2Lure(dt);advanceP2Retreat(sh,dt);return;}
+    if(P2.beat===2&&!sh&&!P2.shadowWarning&&P2.shadowCount<P2_ENCOUNTERS.length&&P2.leader.x>=P2_ENCOUNTERS[P2.shadowCount].trigger){
+      P2.shadowWarning={age:0,pass:P2.shadowCount+1,route:P2.route};P2.cueClock=0;P2.pinchHold=0;P2.prevPinch=false;
     }
     if(P2.shadowWarning){
       P2.shadowWarning.age+=dt;
       var pass=P2.shadowWarning.pass;
       if(P2.shadowWarning.age>=P2_ENCOUNTERS[pass-1].warning){
-        P2.shadowWarning=null;spawnShadow(pass);sh=P2.shadow;
+        spawnShadow(pass,P2.shadowWarning.route);P2.shadowWarning=null;sh=P2.shadow;
       }
     }
     if(!sh&&!P2.shadowWarning){projectP2Encounter();return;}
-    var pinching=P2.contracting,second=sh?sh.pass===2:P2.shadowWarning.pass===2;
+    var current=sh||P2.shadowWarning;
+    var pinching=P2.contracting&&current.route===P2.route,second=current.pass===2;
     if(pinching)P2.pinchHold+=dt;
     else{
-      if(hand.present&&P2.prevPinch&&P2.pinchHold>=.9&&second&&!P2.lureUsed){
+      if(hand.present&&P2.prevPinch&&P2.pinchHold>=.9&&second&&current.route===P2.route&&!P2.lureUsed){
         var lead=P2.leader;
         P2.lure={wx:lead.x,wy:lead.y,x:0,y:0,life:5,age:0};
         P2.lureUsed=true;P2.cueClock=0;
@@ -1386,17 +1548,10 @@
       P2.pinchHold = 0;
     }
     P2.prevPinch=pinching;P2.icon='disperse';
-    if(P2.lure){
-      var lure=P2.lure,dx=435*dt;
-      lure.age+=dt;lure.life-=dt;
-      var target=p2RouteAt(lure.wx+dx),ty=target.y-P2_ENCOUNTERS[1].sides[P2.route]*55;
-      var body={x:lure.wx,y:lure.wy};
-      p2Move(body,dx,clamp(ty-lure.wy,-420*dt,420*dt),4);
-      lure.wx=body.x;lure.wy=body.y;
-      if(lure.life<=0)P2.lure=null;
-    }
+    moveP2Lure(dt);
     if(sh){
       var encounter=P2_ENCOUNTERS[sh.pass-1];
+      var oldX=sh.wx,oldY=sh.wy;
       sh.age+=dt;
       if(sh.pass===2&&P2.lure&&P2.lure.age>.22)sh.state='chase';
       if(sh.state==='chase'){
@@ -1405,18 +1560,19 @@
           sh.wx+=clamp(P2.lure.wx-sh.wx,-490*dt,555*dt);
           sh.wy+=(P2.lure.wy-sh.wy)*Math.min(1,dt*3);
         }
-        sh.fade=clamp(1-(sh.chaseAge-.65)/1.65,0,1);
+        if(sh.chaseAge>=1.95)retireP2Shadow(sh,1);
       }else{
         var progress=sh.age/encounter.duration;
         sh.wx=sh.pass===1?lerp(encounter.spawn,encounter.exit,clamp(progress,0,1)):
           progress<.48?lerp(encounter.spawn,encounter.turn,clamp(progress/.48,0,1)):
           lerp(encounter.turn,encounter.exit,clamp((progress-.48)/.52,0,1));
-        sh.wy=p2RouteAt(sh.wx).y+Math.sin(sh.age*1.6)*(sh.pass===1?13:31);
-        sh.fade=clamp((1-progress)*4,0,1);
+        sh.wy=p2RouteAt(sh.wx,sh.route).y+Math.sin(sh.age*1.6)*(sh.pass===1?13:31);
+        if(progress>=1)retireP2Shadow(sh,sh.pass===1?-1:1);
       }
-      if(sh.fade<=0){
-        P2.shadow=null;P2.lure=null;P2.shadowCount++;P2.icon=null;P2.pinchHold=0;P2.prevPinch=false;P2.cueClock=0;
-      }
+      var dx=sh.wx-oldX,dy=sh.wy-oldY;
+      if(Math.abs(dx)>.05)sh.facing+=(Math.sign(dx)-sh.facing)*(1-Math.exp(-dt*6));
+      var pitch=clamp(dy/Math.max(10,Math.abs(dx)),-.55,.55);
+      sh.pitch+=(pitch-sh.pitch)*(1-Math.exp(-dt*4));
     }
     projectP2Encounter();
   }
@@ -1425,19 +1581,22 @@
     if(!active)return '请将手掌放回画面，旅程会在原处继续';
     if(!P2.routeLocked)return '上方宽缝易避险，下方窄缝光尘多；选好后向右游';
     if(!spirits.length)return '火种还亮着，继续穿过水道，去海盆孕育新的微光';
+    if(P2.inCrossing)return '沿岩壁的开口继续游，可以换到另一条水道';
     var encounter=P2.shadow||P2.shadowWarning;
-    if(encounter){
+    if(encounter&&encounter.route===P2.route&&encounter.state!=='retreat'){
       if(P2.shadow&&P2.shadow.state==='chase')return '黑影被诱饵引开了，带光群穿过金色光尘';
-      var bay=p2Shelter(encounter.pass),inside=p2InsideShelter(P2.leader.x,P2.leader.y,bay);
+      var bay=p2Shelter(encounter.pass,encounter.route),inside=p2InsideShelter(P2.leader.x,P2.leader.y,bay);
       if(encounter.pass===2&&P2.contracting&&!P2.lureUsed)
         return P2.pinchHold>=.9?'现在张手，放出诱饵引开黑影':'继续握拳，给诱饵蓄光';
       if(inside)return encounter.pass===1?'已进入避影湾，握拳收拢掉队的光灵':
         '可以在湾内等黑影离开，也可以握拳蓄力，张手放诱饵';
       var direction=P2_ENCOUNTERS[encounter.pass-1].sides[P2.route]<0?'上':'下';
-      return encounter.pass===1?'黑影从右侧接近，握拳聚拢，向'+direction+'游进蓝色避影湾':
-        '向'+direction+'进入避影湾等待，或放诱饵去取巡游线上的金色光尘';
+      return encounter.pass===1?'黑影从右侧接近，握拳聚拢，向'+direction+'游进岩壁的凹湾':
+        '可以向'+direction+'游进岩壁凹湾等待，或放诱饵去取金色光尘';
     }
     if(P2.blocked)return '岩壁就在身旁，轻移掌心回到水中';
+    if(P2.leader.x>1660&&P2.leader.x<2520)return P2.route?
+      '上方开口通向宽缝，也可以沿现在的窄缝前进':'下方开口通向窄缝，也可以沿现在的宽缝前进';
     return P2.shadowCount===1&&P2.leader.x<2680?'黑影游走了，沿弯道向前。第二道巡游线有一簇金色光尘':
       '移动掌心带领光群，握拳聚拢；金色光尘可短暂保护光群';
   }
@@ -1505,13 +1664,15 @@
         }
         // 碰撞继续依据同一张岩壁透明度遮罩，不能隔着岩壁追赶掌心。
         P2.blocked = p2Move(P2.leader, dx, dy, 16);
+        updateP2Crossing();
         if (P2.leader.x < -220 && P2.routeLocked) { P2.routeLocked = false; setHerdBeat(1); }
       }
       P2.travel = Math.max(P2.travel, P2.leader.x); P2.distance = P2.travel;
       P2.progress = clamp(P2.travel / 4800, 0, 1); P2.passedGaps = P2.progress >= 1 ? 2 : P2.progress >= .5 ? 1 : 0;
       if (P2.leader.x > 5030) {
         // 掠影是通道中的事件，出口直接收束，不再切换到独立掠食者关卡。
-        P2.shadow = null; P2.lure = null; P2.icon = null; setHerdBeat(4); P2.completion = 1;
+        if(P2.shadow&&P2.shadow.state!=='retreat')retireP2Shadow(P2.shadow,1);
+        P2.lure=null;P2.icon=null;setHerdBeat(4);P2.completion=1;
         spirits.forEach(function (s) { s.flash = .7; });
       }
     }
@@ -1528,7 +1689,7 @@
     var u = p2Unit();
     P2.frameShift.x = (oldCX-P2.camera.x+entryShiftX)*u;
     P2.frameShift.y = (oldCY-P2.camera.y+entryShiftY)*u;
-    if (active && P2.beat === 2) updateShadow(dt);
+    if ((active&&P2.beat===2)||(P2.shadow&&P2.shadow.state==='retreat'))updateShadow(dt);
     else if (!active) { P2.prevPinch = false; P2.pinchHold = 0; }
     projectP2Encounter();
     spirits.forEach(function (s) { updateHerdSpirit(s, dt, nowS); });
@@ -1539,33 +1700,14 @@
     if(P2.beat>=1&&P2.beat<=2&&herdCue)herdCue.textContent=p2PlayerCue(active);
     if(P2.progress>.55 && !P3Art.error && !bloomRuntimeError) initPhase3Art();
     if(P2.beat===4){
-      if(P3Art.ready && bloomP5 && P2.beatClock>1.2){enterBloom();return;}
+      if(P3Art.ready && bloomP5 && !P2.shadow && P2.beatClock>1.2){enterBloom();return;}
       if(!P3Art.error && !bloomRuntimeError)initPhase3Art();
       if(herdCue)herdCue.textContent=P3Art.error||bloomRuntimeError?"海盆尚未浮现，请重试加载旅程素材":"狭缝渐远，前方的海盆正在浮现…";
       document.getElementById("journey-status").hidden=!(P3Art.error||bloomRuntimeError);
     }
     P2.completion = Math.max(0, P2.completion - dt * .25);
-    if (herdHud) herdHud.classList.toggle("quiet", active && !P2.shadow && !P2.shadowWarning && !P2.blocked && P2.cueClock > 12);
-  }
-
-  function drawP2Shelters(nowS,u) {
-    if(!P2.routeLocked||P2.beat!==2)return;
-    P2_ENCOUNTERS.forEach(function(encounter,i){
-      if(P2.shadowCount>i)return;
-      var bay=p2Shelter(i+1),p=p2Screen(bay.x,bay.y),rx=bay.rx*u,ry=bay.ry*u;
-      if(p.x<-rx||p.x>W+rx||p.y<-ry||p.y>H+ry)return;
-      var visible=(P2.shadow||P2.shadowWarning)&&P2.shadowCount===i;
-      ctx.save();ctx.translate(p.x,p.y);ctx.scale(1,ry/rx);
-      var glow=ctx.createRadialGradient(0,0,rx*.27,0,0,rx);
-      glow.addColorStop(0,visible?'rgba(122,194,224,.24)':'rgba(104,163,195,.105)');
-      glow.addColorStop(1,'rgba(104,163,195,0)');
-      ctx.fillStyle=glow;ctx.beginPath();ctx.arc(0,0,rx,0,Math.PI*2);ctx.fill();ctx.restore();
-      if(visible){
-        var alpha=.55+.17*Math.sin(nowS*2.1);
-        ctx.fillStyle='rgba(183,225,241,'+alpha+')';ctx.textAlign='center';ctx.font=Math.max(10,15*u)+'px sans-serif';
-        ctx.fillText('避影湾',p.x,p.y-4*u);
-      }
-    });
+    var nearCrossing=P2.leader.x>1660&&P2.leader.x<2520;
+    if (herdHud) herdHud.classList.toggle("quiet", active && !nearCrossing && !P2.shadow && !P2.shadowWarning && !P2.blocked && P2.cueClock > 12);
   }
 
   function drawReefs(nowS) {
@@ -1583,7 +1725,6 @@
       ctx.drawImage(reef,0,above?0:reef.height-strip,reef.width,strip,0,above?0:-cover,reefWidth,cover);ctx.restore();
     }
     ctx.globalCompositeOperation = "lighter";
-    drawP2Shelters(nowS,u);
     P2.dust.forEach(function (dust) {
       if (dust.taken) return;
       var p = p2Screen(dust.x, dust.y); if (p.x < -20 || p.x > W + 20 || p.y < -20 || p.y > H + 20) return;
@@ -1616,20 +1757,55 @@
     ctx.fillStyle='#ffe2a6';ctx.font='bold 17px Microsoft YaHei';ctx.textAlign='center';ctx.fillText('!',x,y+7);
     ctx.restore();
   }
-  function drawShadow() {
-    var sh = P2.shadow; if (!sh) return;
-    ctx.save(); ctx.globalAlpha = sh.fade; ctx.translate(sh.x, sh.y); ctx.scale(1, sh.ry / sh.rx);
-    var g = ctx.createRadialGradient(0, 0, sh.rx * .08, 0, 0, sh.rx);
-    g.addColorStop(0, "rgba(1,5,11,.92)"); g.addColorStop(.55, "rgba(1,5,11,.72)"); g.addColorStop(1, "rgba(1,5,11,0)");
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, sh.rx, 0, Math.PI * 2); ctx.fill();
-    // 暗色鳍翼轮廓只随掠影出现，绘制在礁石后面，不遮挡通道形状。
-    var flap = Math.sin(sh.age * 2) * .05;
-    ctx.scale(sh.rx, sh.rx); ctx.fillStyle = "rgba(1,5,10,.55)";
-    ctx.beginPath(); ctx.moveTo(-.65, 0);
-    ctx.bezierCurveTo(-.28, -.48 - flap, .18, -.65 - flap, .55, -.42);
-    ctx.bezierCurveTo(.12, -.08, .24, .08, .8, .02);
-    ctx.bezierCurveTo(.17, .18, .08, .17, .48, .48 + flap);
-    ctx.bezierCurveTo(.08, .62 + flap, -.35, .3, -.65, 0); ctx.fill(); ctx.restore();
+  function drawP2InkCloud(x,y,rx,ry,opacity) {
+    ctx.save();ctx.translate(x,y);ctx.scale(rx,ry);
+    var wash=ctx.createRadialGradient(0,0,0,0,0,1);
+    wash.addColorStop(0,'rgba(2,7,16,'+opacity+')');
+    wash.addColorStop(.38,'rgba(3,9,20,'+(opacity*.82)+')');
+    wash.addColorStop(.72,'rgba(6,14,26,'+(opacity*.3)+')');
+    wash.addColorStop(1,'rgba(6,14,26,0)');
+    ctx.fillStyle=wash;ctx.fillRect(-1,-1,2,2);ctx.restore();
+  }
+
+  function drawShadow(nowS) {
+    var sh=P2.shadow;if(!sh)return;
+    var beat=nowS*5.6+Math.sin(nowS*.83)*.6,side=sh.facing<0?-1:1;
+    var fin=Math.sin(beat),bend=Math.sin(beat-1.35)*.14,tail=Math.sin(beat-2.3)*.31;
+    var turn=.28+.72*Math.abs(sh.facing);
+    ctx.save();ctx.translate(sh.x,sh.y+Math.sin(beat*.5)*sh.ry*.035);
+    ctx.rotate(side*(sh.pitch*.37+Math.sin(beat-.8)*.035));ctx.scale(sh.rx*side*turn,sh.ry);
+
+    // 黑雾绕身体和尾部错开摆动，每团墨晕在边缘完整衰减。
+    drawP2InkCloud(.04,0,1.45,1.42,.65);
+    drawP2InkCloud(-.56+tail*.14,.02+tail*.37,.91,.91,.33);
+    drawP2InkCloud(.54,-.12+fin*.09,.70,1.02,.30);
+
+    ctx.save();
+    ctx.filter='blur('+Math.max(.8,sh.rx*.024)+'px)';
+    ctx.fillStyle='rgba(7,16,28,.54)';ctx.beginPath();ctx.moveTo(.45,-.20);
+    ctx.bezierCurveTo(.20,-.47,-.18,-.89-fin*.19,-.51,-.75-fin*.28);
+    ctx.bezierCurveTo(-.40,-.47-fin*.16,-.31,-.24,-.29,-.08);ctx.fill();
+
+    var body=ctx.createLinearGradient(0,-.47,0,.48);
+    body.addColorStop(0,'rgba(18,35,51,.67)');body.addColorStop(.46,'rgba(6,15,26,.88)');body.addColorStop(1,'rgba(4,11,22,.66)');
+    ctx.fillStyle=body;ctx.beginPath();ctx.moveTo(.78,-.04);
+    ctx.bezierCurveTo(.63,-.43,.34,-.49,-.02,-.33);
+    ctx.bezierCurveTo(-.33,-.28+bend,-.58,-.17+bend,-.76,-.13+tail*.45);
+    ctx.bezierCurveTo(-.93,-.31+tail,-1.08,-.39+tail,-1.24,-.44+tail);
+    ctx.bezierCurveTo(-1.14,-.08+tail,-1.11,.03+tail,-1.27,.31+tail);
+    ctx.bezierCurveTo(-1.08,.24+tail,-.89,.20+tail,-.76,.09+tail*.45);
+    ctx.bezierCurveTo(-.43,.07+bend,-.28,.31+bend,.02,.35);
+    ctx.bezierCurveTo(.36,.44,.68,.32,.78,-.04);ctx.fill();
+
+    var finInk=ctx.createLinearGradient(0,0,-.56,.73);
+    finInk.addColorStop(0,'rgba(8,18,31,.76)');finInk.addColorStop(1,'rgba(8,19,31,.41)');
+    ctx.fillStyle=finInk;ctx.beginPath();ctx.moveTo(.42,.15);
+    ctx.bezierCurveTo(.14,.31,-.04,.64+fin*.16,-.47,.76+fin*.27);
+    ctx.bezierCurveTo(-.37,.51+fin*.12,-.23,.23+bend,-.43,.16+bend);ctx.fill();
+
+    ctx.restore();
+    drawP2InkCloud(.03,.29+fin*.12,1.01,.81,.24);
+    ctx.restore();
   }
 
   function drawLure(nowS) {
@@ -3305,9 +3481,8 @@
     }
 
     // 礁石实体与掠食者阴影（环境层，主画布锐利绘制）
-    drawShadow();  // 黑影在岩壁后、水道内掠过。
+    drawShadow(nowS);  // 黑影在岩壁后、水道内掠过。
     drawReefs(nowS);
-    drawP2Foreground();  // 前景仍在发光体之后。
 
     drawBloomEffects(nowS);
     drawAscensionEffects();
@@ -3474,6 +3649,7 @@
     },
     p2: function () {
       return { beat: P2.beat, route: P2.route ? "narrow" : "wide", routeLocked: P2.routeLocked,
+        inCrossing:P2.inCrossing, crossed:P2.crossed, shadowState:P2.shadow&&P2.shadow.state,
         progress: P2.progress, gaps: P2.passedGaps, dust: P2.dustBonus,
         leader: P2.leader && { x: P2.leader.x, y: P2.leader.y },
         camera: { x: P2.camera.x, y: P2.camera.y }, blocked: P2.blocked,
@@ -3532,9 +3708,9 @@
 
   /* 阶段二美术：共享 assets/images/ 素材，横竖屏使用相同图片与路线数据。 */
   var P2_IMAGE_FILES = {
-    base:'assets/images/p2_veil_base.webp', far:'assets/images/p2_veil_far.webp',
-    arches:'assets/images/p2_veil_arches.webp', reef:'assets/images/p2_veil_rock.webp',
-    front:'assets/images/p2_veil_foreground.webp'
+    base:'assets/images/p2_azure_water.webp', far:'assets/images/p2_azure_far.webp',
+    arches:'assets/images/p2_azure_relic.webp', reef:'assets/images/p2_veil_rock.webp',
+    front:'assets/images/p2_azure_near.webp'
   };
 
   resetPhase2();resetPhase3();resetPhase4();
