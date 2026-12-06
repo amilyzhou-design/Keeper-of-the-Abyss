@@ -937,7 +937,31 @@
      ============================================ */
   // 阶段二：自由游群、可上下探索的双水道、途中掠影与随机采尘。
   var P2 = {};
-  var P2Art = { images: {}, mask: null, routes: null, ready: false, failed: false, fade: 0, loading: false };
+  var P2Art = { images: {}, mask: null, ready: false, failed: false, fade: 0, loading: false };
+  var P2_WORLD_W=4800, P2_WORLD_H=3200;
+  // x、中心高度、向上开口、向下开口。两条路线各有两处避影湾。
+  var P2_CHANNEL_LAYOUT={world:{width:P2_WORLD_W,height:P2_WORLD_H},routes:[
+    {id:'wide',name:'回澜长廊',points:makeP2Route([
+      [0,1210,205,190],[450,1140,186,180],[800,1060,165,190],
+      [980,1050,290,177],[1210,1050,346,183],[1400,1070,285,180],
+      [1740,1250,162,160],[2140,1330,205,169],[2480,1210,173,165],
+      [2700,1140,180,272],[2900,1135,167,335],[3120,1150,150,277],
+      [3450,1270,147,145],[3780,1370,185,169],[4150,1265,192,198],
+      [4500,1190,194,172],[4800,1150,210,195]
+    ])},
+    {id:'narrow',name:'采尘深径',points:makeP2Route([
+      [0,2240,147,139],[430,2350,126,113],[770,2440,103,109],
+      [990,2450,119,293],[1210,2450,121,345],[1390,2440,106,280],
+      [1680,2290,91,98],[1890,2140,97,108],[2170,2270,111,104],
+      [2460,2390,107,101],[2710,2350,270,115],[2900,2340,336,103],
+      [3110,2290,265,112],[3390,2110,105,118],[3620,2240,102,94],
+      [3940,2420,110,133],[4260,2300,122,112],[4570,2170,113,116],[4800,2195,153,140]
+    ])}
+  ]};
+  var P2_ENCOUNTERS=[
+    {trigger:860,warning:2.05,spawn:1820,exit:690,duration:5.05,bay:1200,offset:218,rx:157,ry:78,sides:[-1,1]},
+    {trigger:2630,warning:2.15,spawn:3620,turn:2960,exit:3960,duration:6.35,bay:2880,offset:218,rx:145,ry:75,sides:[1,-1]}
+  ];
   var herdHud = document.getElementById("herd-hud");
   var herdTitle = document.getElementById("herd-title");
   var herdCue = document.getElementById("herd-cue");
@@ -945,7 +969,7 @@
 
   function resetPhase2() {
     P2 = { beat: 0, beatClock: 0, scrollVX: 0, leaderVY: 0, distance: 0, travel: 0,
-      passedGaps: 0, dustBonus: 0, lost:0, shieldTime:0, shadow: null, shadowCount: 0, shadowWarning:null,
+      passedGaps: 0, dustBonus: 0, lost:0, shieldTime:0, shadow: null, shadowCount: 0, shadowWarning:null, lureUsed:false,
       pinchHold: 0, prevPinch: false, lure: null, ballT: 0, contracting:false, burstDone: false, icon: null,
       camera: { x: 0, y: 0 }, frameShift: { x: 0, y: 0 }, leader: null,
       route: 0, routeLocked: false, routeChoice: -1, preview: false,
@@ -965,6 +989,19 @@
     var u = p2Unit();
     return { x: W / 2 + (x - P2.camera.x) * u, y: H * .47 + (y - P2.camera.y) * u };
   }
+  function makeP2Route(anchors) {
+    var points=[],segment=0;
+    for(var x=0;x<=P2_WORLD_W;x+=12){
+      while(segment<anchors.length-2&&x>anchors[segment+1][0])segment++;
+      var a=anchors[segment],b=anchors[segment+1];
+      var t=(x-a[0])/(b[0]-a[0]);t=t*t*(3-2*t);
+      var y=lerp(a[1],b[1],t),up=lerp(a[2],b[2],t),down=lerp(a[3],b[3],t);
+      var texture=Math.sin(x*.049+y*.008)*6+Math.sin(x*.16)*4;
+      points.push({x:x,y:y,top:y-up+texture,bottom:y+down+Math.sin(x*.065)*8-texture*.4,
+        safeRadius:Math.min(up,down)-12});
+    }
+    return points;
+  }
   function p2SampleRoute(points, x) {
     if (x <= 0) return points[0];
     if (x >= points[points.length - 1].x) return points[points.length - 1];
@@ -975,41 +1012,43 @@
       bottom: lerp(a.bottom, b.bottom, t), safeRadius: Math.min(a.safeRadius, b.safeRadius) };
   }
   function p2RouteAt(x, routeIndex) {
-    return p2SampleRoute((P2Art.routes || P2_CHANNEL_LAYOUT.routes)[routeIndex == null ? P2.route : routeIndex].points, x);
+    return p2SampleRoute(P2_CHANNEL_LAYOUT.routes[routeIndex == null ? P2.route : routeIndex].points, x);
   }
-
-  function p2ExpandedBounds(upper, lower) {
-    // 保留曲折的中心线，扩开水体，压缩岩层；世界外缘与中间岩层始终有厚度。
-    var middle = (upper.y + lower.y) / 2;
-    var a = Math.min(Math.max((upper.bottom - upper.top) * 1.075, 280), upper.y - 64, middle - upper.y - 100);
-    var b = Math.min(Math.max((lower.bottom - lower.top) * 1.2, 220), 3136 - lower.y, lower.y - middle - 100);
-    return [0, upper.y - a, upper.y + a, lower.y - b, lower.y + b, 3200];
+  function traceP2Bank(path,points,key,reverse,offset) {
+    for(var i=0;i<points.length;i++){
+      var p=points[reverse?points.length-1-i:i];
+      path.lineTo(p.x,p[key]+offset);
+    }
   }
 
   function buildP2Terrain(image) {
-    var rawRoutes = P2_CHANNEL_LAYOUT.routes;
-    P2Art.routes = rawRoutes.map(function (r, ri) {
-      return { id: r.id, name: r.name, points: r.points.map(function (p) {
-        var pair = p2ExpandedBounds(p2SampleRoute(rawRoutes[0].points, p.x), p2SampleRoute(rawRoutes[1].points, p.x));
-        var top = pair[1 + ri * 2], bottom = pair[2 + ri * 2];
-        return { x: p.x, y: p.y, top: top, bottom: bottom, safeRadius: Math.min(p.safeRadius * 1.8, (bottom - top) * .42) };
-      }) };
-    });
-    var c = document.createElement("canvas"); c.width = image.width; c.height = image.height;
+    var upper=P2_CHANNEL_LAYOUT.routes[0].points,lower=P2_CHANNEL_LAYOUT.routes[1].points;
+    var land=new Path2D();
+    land.moveTo(0,0);land.lineTo(P2_WORLD_W,0);traceP2Bank(land,upper,'top',true,0);land.closePath();
+    land.moveTo(0,upper[0].bottom);traceP2Bank(land,upper,'bottom',false,0);traceP2Bank(land,lower,'top',true,0);land.closePath();
+    land.moveTo(0,P2_WORLD_H);traceP2Bank(land,lower,'bottom',false,0);land.lineTo(P2_WORLD_W,P2_WORLD_H);land.closePath();
+    var c = document.createElement("canvas"); c.width = 1920; c.height = 1280;
     var mc = c.getContext("2d", { willReadFrequently: true });
-    var sy = image.height / 3200;
-    // 这是游戏内的地形绘制变换：同一份图像的五条连续区域按列重映射。
-    // 不换横竖屏素材；完成后直接从这张拓宽后的画布读取碰撞。
-    for (var x = 0; x < image.width; x++) {
-      var wx = (x + .5) / image.width * 4800;
-      var upper = p2SampleRoute(rawRoutes[0].points, wx), lower = p2SampleRoute(rawRoutes[1].points, wx);
-      var src = [0, upper.top, upper.bottom, lower.top, lower.bottom, 3200];
-      var dst = p2ExpandedBounds(upper, lower);
-      for (var j = 0; j < 5; j++) {
-        mc.drawImage(image, x, src[j] * sy, 1, (src[j + 1] - src[j]) * sy,
-          x, dst[j] * sy, 1, (dst[j + 1] - dst[j]) * sy);
+    mc.scale(c.width/P2_WORLD_W,c.height/P2_WORLD_H);
+    mc.clip(land);
+    mc.fillStyle='#081322';mc.fillRect(0,0,P2_WORLD_W,P2_WORLD_H);
+    mc.globalAlpha=.83;mc.drawImage(image,0,0,P2_WORLD_W,P2_WORLD_H);mc.globalAlpha=1;
+    // 只在固体一侧描绘水彩边缘；岩壁透明区同时作为碰撞依据。
+    [[upper,'top',-1],[upper,'bottom',1],[lower,'top',-1],[lower,'bottom',1]].forEach(function(bank){
+      var points=bank[0],key=bank[1],normal=bank[2];
+      [[18,54,'#52799424'],[3,16,'#a4bed246']].forEach(function(edge){
+        var line=new Path2D();line.moveTo(0,points[0][key]+edge[0]*normal);
+        traceP2Bank(line,points,key,false,edge[0]*normal);
+        mc.lineWidth=edge[1];mc.strokeStyle=edge[2];mc.stroke(line);
+      });
+      // 断续的干笔纹理沿岩壁生长，让岩层在靠水处显出深浅。
+      for(var i=4;i<points.length-4;i+=3+i%5){
+        var p=points[i],end=points[i+2+i%3],offset=(13+i%27)*normal;
+        mc.lineWidth=2+i%5;mc.strokeStyle=i%3===0?'#acc7ce43':'#7a9bae2d';
+        mc.beginPath();mc.moveTo(p.x,p[key]+offset);
+        mc.quadraticCurveTo((p.x+end.x)*.5,(p[key]+end[key])*.5+offset*1.16,end.x,end[key]+offset*.65);mc.stroke();
       }
-    }
+    });
     var rgba = mc.getImageData(0, 0, c.width, c.height).data, alpha = new Uint8Array(c.width * c.height);
     for (var i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3];
     P2Art.images.reef = c;
@@ -1018,7 +1057,7 @@
 
   function initPhase2Art() {
     if (P2Art.loading || P2Art.ready) return;
-    P2Art.loading = true;
+    P2Art.loading = true; P2Art.failed = false;
     Promise.all(Object.keys(P2_IMAGE_FILES).map(function (key) {
       return new Promise(function (resolve, reject) {
         var image = new Image();
@@ -1034,6 +1073,8 @@
       });
     })).then(function () { P2Art.ready = true; }).catch(function (error) {
       P2Art.failed = true; console.warn(error);
+    }).finally(function () {
+      P2Art.loading = false;
     });
   }
 
@@ -1065,7 +1106,7 @@
     P2.beat = beat; P2.beatClock = 0; P2.cueClock = 0;
     if(beat===4){P2.shadowWarning=null;P2.exitAge=0;P2.exitSlide=Math.max(0,p2Screen(4800,0).x/p2Unit())+100;}
     if (herdTitle) herdTitle.textContent = beat === 2 ? (P2.route ? "采尘深径" : "回澜长廊") : beat === 4 ? "微光仍在" : beat === 1 ? "选择航道" : "放牧";
-    if (herdCue) herdCue.textContent = beat === 4 ? "光群穿过了海沟，你守住了这片微光" : "手放上半屏选宽缝，下半屏选窄缝；移向右侧启程";
+    if (herdCue) herdCue.textContent = beat === 4 ? "光群穿过了海沟，你守住了这片微光" : "上方宽缝易避险，下方窄缝光尘多；选好后向右游";
     if (herdHud) herdHud.dataset.beat = String(beat);
   }
 
@@ -1074,30 +1115,43 @@
       P2.exitSlide*easeInOutCubic(clamp(P2.exitAge/3.6,0,1)))*p2Unit();
   }
 
-  function drawP2Layer(index) {
-    if (scene !== SCENE.HERD || !P2Art.ready || morphT < .001) return;
-    var u = p2Unit(), fade = easeInOutCubic(morphT) * P2Art.fade;
-    ctx.save(); ctx.globalCompositeOperation = "source-over";
-    if (index === 0) {
-      var side = Math.max(W, H) * 1.12;
-      ctx.globalAlpha = .78 * fade;
-      ctx.drawImage(P2Art.images.base, W / 2 - side / 2, H / 2 - side / 2, side, side);
-    } else if (index === 1) {
-      var sideX = Math.max(W * 1.4, 4800 * u), sideY = Math.max(H * 1.4, 3200 * u);
-      ctx.globalAlpha = .11 * fade;
-      ctx.drawImage(P2Art.images.far, W / 2 - sideX / 2 - P2.camera.x * u * .12,
-        H / 2 - sideY / 2 - (P2.camera.y - 1600) * u * .12, sideX, sideY);
-    } else if (index === 3) {
-      // 前景仅在地图外缘；不在通道里增加没有碰撞提示的遮挡。
-      ctx.globalAlpha = .42 * P2Art.fade;
-      ctx.translate(p2RockOffset(),0);
-      var top = p2Screen(0, -360), bottom = p2Screen(0, 3100);
-      ctx.drawImage(P2Art.images.front, top.x, top.y, 4800 * u, 420 * u);
-      ctx.drawImage(P2Art.images.front, bottom.x, bottom.y, 4800 * u, 420 * u);
+  function drawP2Plate(image,depth,opacity,verticalAnchor) {
+    var u=p2Unit(),scale=Math.max((W+P2_WORLD_W*depth*u)/image.width,(H+P2_WORLD_H*depth*u*.4)/image.height);
+    var w=image.width*scale,h=image.height*scale;
+    var x=(W-w)*.5-(P2.camera.x-P2_WORLD_W*.5)*u*depth;
+    var y=(H-h)*verticalAnchor-(P2.camera.y-P2_WORLD_H*.5)*u*depth*.4;
+    ctx.globalAlpha=opacity;
+    ctx.drawImage(image,x,y,w,h);
+  }
+  function drawP2Foreground() {
+    if(scene!==SCENE.HERD||!P2Art.ready||morphT<.001)return;
+    ctx.save();ctx.globalCompositeOperation='source-over';
+    drawP2Plate(P2Art.images.front,.09,.38*P2Art.fade*(1-.7*clamp(P2.exitAge/3.6,0,1)),.84);
+    ctx.restore();
+  }
+  function drawFarReefs() {
+    if(scene!==SCENE.HERD||!P2Art.ready||morphT<.001)return;
+    var fade=easeInOutCubic(morphT)*P2Art.fade,u=p2Unit();
+    ctx.save();ctx.globalCompositeOperation='source-over';
+    drawP2Plate(P2Art.images.base,.012,.68*fade,.52);
+    drawP2Plate(P2Art.images.far,.035,.30*fade,.92);
+    // 弥散的墨蓝雾位于远景与石拱之间，和相机缓慢错开。
+    ctx.globalAlpha=fade;
+    var x=W*.39-(P2.camera.x-2100)*u*.055,y=H*.44-(P2.camera.y-1600)*u*.026;
+    var mist=ctx.createRadialGradient(x,y,0,x,y,Math.max(W,H)*.66);
+    mist.addColorStop(0,'rgba(87,137,163,.19)');mist.addColorStop(.6,'rgba(67,106,140,.065)');mist.addColorStop(1,'rgba(67,106,140,0)');
+    ctx.fillStyle=mist;ctx.fillRect(0,0,W,H);
+    drawP2Plate(P2Art.images.arches,.065,.26*fade,.70);
+    // 独立水中微粒，画在岩壁之后。它们和金色可拾取光尘容易区分。
+    ctx.globalAlpha=.44*fade;
+    for(var i=0;i<38;i++){
+      var mx=(W+36)*((i*.61803399)%1)-(P2.camera.x-2400)*u*.16;
+      var my=(H+36)*((i*.41237)%1)-(P2.camera.y-1600)*u*.10+Math.sin(sceneClock*.32+i)*12;
+      mx=((mx%(W+36))+(W+36))%(W+36)-18;my=((my%(H+36))+(H+36))%(H+36)-18;
+      ctx.fillStyle=i%5===0?'#85aac6':'#426780';ctx.beginPath();ctx.arc(mx,my,i%5===0?1.65:.75,0,Math.PI*2);ctx.fill();
     }
     ctx.restore();
   }
-  function drawFarReefs() { drawP2Layer(0); drawP2Layer(1); }
 
   // 从主礁石透明度直接建立碰撞，禁止把水道再近似成竖直矩形。
   function p2Solid(x, y) {
@@ -1134,10 +1188,11 @@
 
   function p2SeedDust() {
     P2.dust = [];
-    [32, 112].forEach(function (count, ri) {
+    [20, 52].forEach(function (count, ri) {
       for (var i = 0; i < count; i++) {
         for (var trial = 0; trial < 36; trial++) {
           var x = 100 + (i + rand(.1, .9)) / count * 4600, section = p2RouteAt(x, ri);
+          if(x>2550&&x<3730)break; // 第二次遭遇的护盾集中在巡游线上。
           var y = rand(section.top + 40, section.bottom - 40);
           if (!p2Blocked(x, y, 20)) {
             P2.dust.push({ x: x, y: y, route: ri, taken: false, phase: rand(0, Math.PI * 2) });
@@ -1145,8 +1200,22 @@
           }
         }
       }
+      var clusterSize=ri?7:4;
+      for(var j=0;j<clusterSize;j++){
+        var cx=3250+j*(ri?26:46),cy=p2RouteAt(cx,ri).y+Math.sin(j*1.7)*37;
+        P2.dust.push({x:cx,y:cy,route:ri,taken:false,phase:j*.85,risk:true});
+      }
     });
     P2.dustReady = true;
+  }
+
+  function p2Shelter(pass) {
+    var encounter=P2_ENCOUNTERS[pass-1];
+    return {x:encounter.bay,y:p2RouteAt(encounter.bay).y+encounter.offset*encounter.sides[P2.route],
+      rx:encounter.rx,ry:encounter.ry};
+  }
+  function p2InsideShelter(x,y,bay) {
+    return Math.pow((x-bay.x)/bay.rx,2)+Math.pow((y-bay.y)/bay.ry,2)<1;
   }
 
   function p2LineClear(x, y, tx, ty, radius) {
@@ -1167,12 +1236,20 @@
     var compact = P2.ballT > 0;
     var x = P2.leader.x + s.swimX * (compact ? .1 : 1);
     var y = P2.leader.y + s.swimY * (compact ? .1 : 1) + Math.sin(nowS * 1.1 + s.wanderPh) * (compact ? 1.5 : 14);
+    var encounter=P2.shadow||P2.shadowWarning;
+    if(encounter){
+      var bay=p2Shelter(encounter.pass);
+      if(p2InsideShelter(P2.leader.x,P2.leader.y,bay)){
+        x=lerp(bay.x,P2.leader.x,.55)+s.swimX*(compact?.1:.32);
+        y=lerp(bay.y,P2.leader.y,.55)+s.swimY*(compact?.1:.22);
+      }
+    }
     if(!P2.routeLocked)x=Math.min(x,-30);
     s.dustTarget = null;
-    if (!compact && !P2.shadow && P2.routeLocked) {
+    if (!compact && !P2.shadow && !P2.shadowWarning && P2.routeLocked) {
       var best = 180 * 180;
       P2.dust.forEach(function (dust) {
-        if (dust.taken || dust.route !== P2.route || Math.hypot(dust.x - P2.leader.x, dust.y - P2.leader.y) > 350) return;
+        if (dust.taken || dust.risk || dust.route !== P2.route || Math.hypot(dust.x - P2.leader.x, dust.y - P2.leader.y) > 350) return;
         var d = (dust.x - s.wx) * (dust.x - s.wx) + (dust.y - s.wy) * (dust.y - s.wy);
         if (d < best && p2LineClear(s.wx, s.wy, dust.x, dust.y, 8)) { best = d; s.dustTarget = dust; }
       });
@@ -1242,17 +1319,18 @@
   }
 
   function spawnShadow(pass) {
-    var x = P2.camera.x + W / p2Unit() * .56 + 100;
-    P2.shadow = { wx: x, wy: p2RouteAt(x).y, wrx: 360, wry: 180,
-      x: 0, y: 0, rx: 0, ry: 0, state: "sweep", pass: pass, age: 0, lingerT: 0, fade: 1 };
-    P2.burstDone = false; P2.prevPinch = false; P2.pinchHold = 0; P2.cueClock = 0;
+    var encounter=P2_ENCOUNTERS[pass-1],x=encounter.spawn;
+    P2.shadow = { wx:x, wy:p2RouteAt(x).y, wrx:pass===1?248:285, wry:pass===1?113:142,
+      x:0,y:0,rx:0,ry:0,state:'sweep',pass:pass,age:0,chaseAge:0,fade:1 };
+    P2.burstDone=false;P2.cueClock=0;
   }
   function updateHerdPopulation(dt,active) {
     P2.shieldTime=Math.max(0,P2.shieldTime-dt);
     if(!active||dt<=0)return;
     P2.dust.forEach(function(dust){
       if(dust.taken||dust.route!==P2.route||!spirits.length)return;
-      var reached=Math.hypot(P2.leader.x-dust.x,P2.leader.y-dust.y)<32||spirits.some(function(s){return Math.hypot(s.wx-dust.x,s.wy-dust.y)<26;});
+      var reached=Math.hypot(P2.leader.x-dust.x,P2.leader.y-dust.y)<(dust.risk?51:32)||
+        (!dust.risk&&spirits.some(function(s){return Math.hypot(s.wx-dust.x,s.wy-dust.y)<26;}));
       if(!reached)return;
       dust.taken=true;P2.dustBonus++;
       P2.shieldTime=2;
@@ -1260,7 +1338,9 @@
     });
     var sh=P2.shadow;
     if(!sh||sh.fade<.35||P2.shieldTime>0)return;
+    var bay=p2Shelter(sh.pass);
     spirits=spirits.filter(function(s){
+      if(p2InsideShelter(s.wx,s.wy,bay))return true;
       // 只有实体腹部接触造成死亡，外围柔暗影不作为致死范围。
       var hit=Math.pow((s.wx-sh.wx)/(sh.wrx*.55),2)+Math.pow((s.wy-sh.wy)/(sh.wry*.5),2)<1;
       if(hit){P2.lost++;P2.dustFx.push({x:s.wx,y:s.wy,age:0,life:.6});}
@@ -1276,33 +1356,27 @@
     if (P2.lure) { var p = p2Screen(P2.lure.wx, P2.lure.wy); P2.lure.x = p.x; P2.lure.y = p.y; }
   }
   function updateShadow(dt) {
-    var sh = P2.shadow;
-    if (P2.lure) {
-      var l = P2.lure, route = p2RouteAt(l.wx);
-      l.age += dt; l.life -= dt;
-      var body = { x: l.wx, y: l.wy }, dx = 370 * dt;
-      p2Move(body, dx, p2RouteAt(l.wx + dx).y - route.y, 4);
-      l.wx = body.x; l.wy = body.y;
-      if (l.life <= 0) P2.lure = null;
+    var sh=P2.shadow;
+    if(!sh&&!P2.shadowWarning&&P2.shadowCount<P2_ENCOUNTERS.length&&P2.leader.x>=P2_ENCOUNTERS[P2.shadowCount].trigger){
+      P2.shadowWarning={age:0,pass:P2.shadowCount+1};P2.cueClock=0;P2.pinchHold=0;P2.prevPinch=false;
     }
-    if (!sh) {
-      if(P2.shadowWarning){
-        P2.shadowWarning.age+=dt;
-        if(P2.shadowWarning.age>=2.2){var pass=P2.shadowWarning.pass;P2.shadowWarning=null;spawnShadow(pass);}
-      }else if(P2.beat===2&&P2.shadowCount<2&&P2.progress>=[.36,.62][P2.shadowCount]){
-        P2.shadowWarning={age:0,pass:P2.shadowCount+1};P2.cueClock=0;
+    if(P2.shadowWarning){
+      P2.shadowWarning.age+=dt;
+      var pass=P2.shadowWarning.pass;
+      if(P2.shadowWarning.age>=P2_ENCOUNTERS[pass-1].warning){
+        P2.shadowWarning=null;spawnShadow(pass);sh=P2.shadow;
       }
-      projectP2Encounter(); return;
     }
-    sh.age += dt;
-    var pinching = P2.contracting;
-    if (pinching) P2.pinchHold += dt;
-    else {
-      if (hand.present && P2.prevPinch && P2.pinchHold >= 1 && sh.pass === 2 && !P2.lure) {
-        P2.lure = { wx: P2.leader.x, wy: P2.leader.y, x: 0, y: 0, life: 5.5, age: 0 };
-        sh.state = "chase"; sh.lingerT = 0; P2.cueClock = 0;
+    if(!sh&&!P2.shadowWarning){projectP2Encounter();return;}
+    var pinching=P2.contracting,second=sh?sh.pass===2:P2.shadowWarning.pass===2;
+    if(pinching)P2.pinchHold+=dt;
+    else{
+      if(hand.present&&P2.prevPinch&&P2.pinchHold>=.9&&second&&!P2.lureUsed){
+        var lead=P2.leader;
+        P2.lure={wx:lead.x,wy:lead.y,x:0,y:0,life:5,age:0};
+        P2.lureUsed=true;P2.cueClock=0;
       }
-      if (hand.present && P2.prevPinch && !P2.burstDone) {
+      if(sh&&sh.pass===1&&hand.present&&P2.prevPinch&&!P2.burstDone){
         P2.burstDone = true;
         spirits.forEach(function (s) {
           var a = Math.atan2(s.wy - P2.leader.y, s.wx - P2.leader.x);
@@ -1311,22 +1385,61 @@
       }
       P2.pinchHold = 0;
     }
-    P2.prevPinch = pinching; P2.icon = "disperse";
-    if (sh.state === "chase" && P2.lure) {
-      sh.wx += (P2.lure.wx - sh.wx) * Math.min(dt * 2, 1) + 130 * dt;
-      sh.wy += (P2.lure.wy - sh.wy) * Math.min(dt * 2, 1);
-      sh.lingerT += dt;
-      if (sh.lingerT > 2.6) sh.fade = Math.max(0, sh.fade - dt * 1.2);
-    } else {
-      var near = sh.wx < P2.leader.x + 360 && sh.wx > P2.leader.x - 200;
-      if (sh.pass === 2 && near && sh.lingerT < 2.8) { sh.lingerT += dt; sh.wx += P2.scrollVX * dt * .85; }
-      else sh.wx -= 150 * dt;
-      sh.wy += (p2RouteAt(sh.wx).y + (P2.leader.y - p2RouteAt(P2.leader.x).y) * .35 - sh.wy) * Math.min(dt * 2, 1);
+    P2.prevPinch=pinching;P2.icon='disperse';
+    if(P2.lure){
+      var lure=P2.lure,dx=435*dt;
+      lure.age+=dt;lure.life-=dt;
+      var target=p2RouteAt(lure.wx+dx),ty=target.y-P2_ENCOUNTERS[1].sides[P2.route]*55;
+      var body={x:lure.wx,y:lure.wy};
+      p2Move(body,dx,clamp(ty-lure.wy,-420*dt,420*dt),4);
+      lure.wx=body.x;lure.wy=body.y;
+      if(lure.life<=0)P2.lure=null;
     }
-    if (sh.wx + sh.wrx < P2.leader.x - 180 || sh.fade <= 0 || sh.age > 28) {
-      P2.shadow = null; P2.shadowCount++; P2.icon = null; P2.pinchHold = 0; P2.prevPinch = false; P2.cueClock = 0;
+    if(sh){
+      var encounter=P2_ENCOUNTERS[sh.pass-1];
+      sh.age+=dt;
+      if(sh.pass===2&&P2.lure&&P2.lure.age>.22)sh.state='chase';
+      if(sh.state==='chase'){
+        sh.chaseAge+=dt;
+        if(P2.lure){
+          sh.wx+=clamp(P2.lure.wx-sh.wx,-490*dt,555*dt);
+          sh.wy+=(P2.lure.wy-sh.wy)*Math.min(1,dt*3);
+        }
+        sh.fade=clamp(1-(sh.chaseAge-.65)/1.65,0,1);
+      }else{
+        var progress=sh.age/encounter.duration;
+        sh.wx=sh.pass===1?lerp(encounter.spawn,encounter.exit,clamp(progress,0,1)):
+          progress<.48?lerp(encounter.spawn,encounter.turn,clamp(progress/.48,0,1)):
+          lerp(encounter.turn,encounter.exit,clamp((progress-.48)/.52,0,1));
+        sh.wy=p2RouteAt(sh.wx).y+Math.sin(sh.age*1.6)*(sh.pass===1?13:31);
+        sh.fade=clamp((1-progress)*4,0,1);
+      }
+      if(sh.fade<=0){
+        P2.shadow=null;P2.lure=null;P2.shadowCount++;P2.icon=null;P2.pinchHold=0;P2.prevPinch=false;P2.cueClock=0;
+      }
     }
     projectP2Encounter();
+  }
+
+  function p2PlayerCue(active) {
+    if(!active)return '请将手掌放回画面，旅程会在原处继续';
+    if(!P2.routeLocked)return '上方宽缝易避险，下方窄缝光尘多；选好后向右游';
+    if(!spirits.length)return '火种还亮着，继续穿过水道，去海盆孕育新的微光';
+    var encounter=P2.shadow||P2.shadowWarning;
+    if(encounter){
+      if(P2.shadow&&P2.shadow.state==='chase')return '黑影被诱饵引开了，带光群穿过金色光尘';
+      var bay=p2Shelter(encounter.pass),inside=p2InsideShelter(P2.leader.x,P2.leader.y,bay);
+      if(encounter.pass===2&&P2.contracting&&!P2.lureUsed)
+        return P2.pinchHold>=.9?'现在张手，放出诱饵引开黑影':'继续握拳，给诱饵蓄光';
+      if(inside)return encounter.pass===1?'已进入避影湾，握拳收拢掉队的光灵':
+        '可以在湾内等黑影离开，也可以握拳蓄力，张手放诱饵';
+      var direction=P2_ENCOUNTERS[encounter.pass-1].sides[P2.route]<0?'上':'下';
+      return encounter.pass===1?'黑影从右侧接近，握拳聚拢，向'+direction+'游进蓝色避影湾':
+        '向'+direction+'进入避影湾等待，或放诱饵去取巡游线上的金色光尘';
+    }
+    if(P2.blocked)return '岩壁就在身旁，轻移掌心回到水中';
+    return P2.shadowCount===1&&P2.leader.x<2680?'黑影游走了，沿弯道向前。第二道巡游线有一簇金色光尘':
+      '移动掌心带领光群，握拳聚拢；金色光尘可短暂保护光群';
   }
 
   function updatePhase2(dt, nowS) {
@@ -1423,13 +1536,7 @@
     P2.dustFx.forEach(function (fx) { fx.age += dt; });
     P2.dustFx = P2.dustFx.filter(function (fx) { return fx.age < fx.life; });
     if (herdProgress) herdProgress.textContent = (P2.route ? "窄缝 " : "宽缝 ") + Math.round(P2.progress * 100) + "% · 光灵 " + spirits.length+(P2.beat<=2&&P2.shieldTime>0?' · 光尘护佑中':'');
-    if (P2.beat >= 1 && P2.beat <= 2 && herdCue) {
-      herdCue.textContent = !active ? "请将手掌放回画面，旅程会在原处继续" : P2.shadowWarning ? "右侧有掠影接近，准备握拳护住光群" : P2.shadow ?
-        (P2.shadow.state === "chase" ? "诱饵引开了黑影，带着光群继续前行" : P2.contracting ?
-          (P2.shadow.pass===2&&P2.pinchHold>=1?"光群已聚拢，张手释放诱饵":"光灵正向火种聚拢，保持握拳护住它们"):
-          P2.shadow.pass === 2 ? "黑影徘徊：握拳蓄力一秒，再张手释放诱饵" : "黑影正在通道里掠过，握拳让光灵聚向火种") :
-        P2.blocked ? "岩壁就在身旁，轻移掌心回到水中" : !spirits.length ? "火种还亮着，继续穿过水道，去海盆孕育新的微光" : P2.routeLocked ? "移动掌心带领光群，握拳聚拢；靠近金色光尘可短暂保护光群" : "火种会跟着掌心自由游动；上下选择水道，对准右侧入口启程";
-    }
+    if(P2.beat>=1&&P2.beat<=2&&herdCue)herdCue.textContent=p2PlayerCue(active);
     if(P2.progress>.55 && !P3Art.error && !bloomRuntimeError) initPhase3Art();
     if(P2.beat===4){
       if(P3Art.ready && bloomP5 && P2.beatClock>1.2){enterBloom();return;}
@@ -1438,7 +1545,27 @@
       document.getElementById("journey-status").hidden=!(P3Art.error||bloomRuntimeError);
     }
     P2.completion = Math.max(0, P2.completion - dt * .25);
-    if (herdHud) herdHud.classList.toggle("quiet", active && !P2.shadow && !P2.blocked && P2.cueClock > 12);
+    if (herdHud) herdHud.classList.toggle("quiet", active && !P2.shadow && !P2.shadowWarning && !P2.blocked && P2.cueClock > 12);
+  }
+
+  function drawP2Shelters(nowS,u) {
+    if(!P2.routeLocked||P2.beat!==2)return;
+    P2_ENCOUNTERS.forEach(function(encounter,i){
+      if(P2.shadowCount>i)return;
+      var bay=p2Shelter(i+1),p=p2Screen(bay.x,bay.y),rx=bay.rx*u,ry=bay.ry*u;
+      if(p.x<-rx||p.x>W+rx||p.y<-ry||p.y>H+ry)return;
+      var visible=(P2.shadow||P2.shadowWarning)&&P2.shadowCount===i;
+      ctx.save();ctx.translate(p.x,p.y);ctx.scale(1,ry/rx);
+      var glow=ctx.createRadialGradient(0,0,rx*.27,0,0,rx);
+      glow.addColorStop(0,visible?'rgba(122,194,224,.24)':'rgba(104,163,195,.105)');
+      glow.addColorStop(1,'rgba(104,163,195,0)');
+      ctx.fillStyle=glow;ctx.beginPath();ctx.arc(0,0,rx,0,Math.PI*2);ctx.fill();ctx.restore();
+      if(visible){
+        var alpha=.55+.17*Math.sin(nowS*2.1);
+        ctx.fillStyle='rgba(183,225,241,'+alpha+')';ctx.textAlign='center';ctx.font=Math.max(10,15*u)+'px sans-serif';
+        ctx.fillText('避影湾',p.x,p.y-4*u);
+      }
+    });
   }
 
   function drawReefs(nowS) {
@@ -1446,12 +1573,21 @@
     var u = p2Unit(), origin = p2Screen(0, 0);
     ctx.save(); ctx.globalAlpha = .94 * P2Art.fade;
     ctx.translate(p2RockOffset(),0);
-    ctx.drawImage(P2Art.images.reef, origin.x, origin.y, 4800 * u, 3200 * u);
+    var reef=P2Art.images.reef,reefWidth=P2_WORLD_W*u,reefHeight=P2_WORLD_H*u;
+    ctx.drawImage(reef,origin.x,origin.y,reefWidth,reefHeight);
+    if(origin.y>0||origin.y+reefHeight<H){
+      // 竖屏可能看见地图的上下边缘，在可视边界外接续岩层。
+      var above=origin.y>0,strip=Math.round(reef.height*.08);
+      var cover=Math.max(above?origin.y:H-origin.y-reefHeight,reefHeight*.08);
+      ctx.save();ctx.translate(origin.x,above?origin.y:origin.y+reefHeight);ctx.scale(1,-1);
+      ctx.drawImage(reef,0,above?0:reef.height-strip,reef.width,strip,0,above?0:-cover,reefWidth,cover);ctx.restore();
+    }
     ctx.globalCompositeOperation = "lighter";
+    drawP2Shelters(nowS,u);
     P2.dust.forEach(function (dust) {
       if (dust.taken) return;
       var p = p2Screen(dust.x, dust.y); if (p.x < -20 || p.x > W + 20 || p.y < -20 || p.y > H + 20) return;
-      var tw = .5 + .5 * Math.sin(nowS * 2.4 + dust.phase), r = (2.5 + tw) * u;
+      var tw = .5 + .5 * Math.sin(nowS * 2.4 + dust.phase), r = (dust.risk?3.9+tw:2.5+tw) * u;
       var glow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 4);
       glow.addColorStop(0, "rgba(242,213,140,.32)"); glow.addColorStop(1, "rgba(242,213,140,0)");
       ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(p.x, p.y, r * 4, 0, Math.PI * 2); ctx.fill();
@@ -1643,7 +1779,7 @@
     ctx.fillStyle='#06121f';ctx.fillRect(0,0,W,H);drawFarReefs();
     var rocks=document.createElement('canvas');rocks.width=canvas.width;rocks.height=canvas.height;
     ctx=rocks.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);
-    drawReefs(performance.now()/1000);drawP2Layer(3);ctx=previousContext;
+    drawReefs(performance.now()/1000);ctx=previousContext;
     resetPhase3();bloomBackdrop=old;
     if(P2.exitAge<3.6)bloomExitRocks={image:rocks,age:P2.exitAge,
       from:easeInOutCubic(clamp(P2.exitAge/3.6,0,1)),slide:P2.exitSlide};
@@ -3171,7 +3307,7 @@
     // 礁石实体与掠食者阴影（环境层，主画布锐利绘制）
     drawShadow();  // 黑影在岩壁后、水道内掠过。
     drawReefs(nowS);
-    drawP2Layer(3);  // 少量前景也在环境层，避免遮盖原光灵亮芯与拖尾。
+    drawP2Foreground();  // 前景仍在发光体之后。
 
     drawBloomEffects(nowS);
     drawAscensionEffects();
@@ -3395,13 +3531,11 @@
   };
 
   /* 阶段二美术：共享 assets/images/ 素材，横竖屏使用相同图片与路线数据。 */
-  var P2_CHANNEL_LAYOUT = {"version":3,"world":{"width":4800,"height":3200},"source":{"width":1536,"height":1024,"worldPerPixel":3.125},"routes":[{"id":"wide","name":"宽缝 · 回澜长廊","points":[{"x":0,"y":604.69,"top":440.63,"bottom":768.75,"safeRadius":125.96},{"x":12.5,"y":609.38,"top":446.88,"bottom":771.88,"safeRadius":124.32},{"x":25,"y":614.06,"top":456.25,"bottom":771.88,"safeRadius":125.18},{"x":37.5,"y":620.31,"top":468.75,"bottom":771.88,"safeRadius":125},{"x":50,"y":623.44,"top":471.88,"bottom":775,"safeRadius":124.57},{"x":62.5,"y":629.69,"top":475,"bottom":784.38,"safeRadius":123.71},{"x":75,"y":637.5,"top":471.88,"bottom":803.13,"safeRadius":122.86},{"x":87.5,"y":640.63,"top":465.63,"bottom":815.63,"safeRadius":124.5},{"x":100,"y":639.06,"top":459.38,"bottom":818.75,"safeRadius":128.64},{"x":112.5,"y":635.94,"top":453.13,"bottom":818.75,"safeRadius":135.28},{"x":125,"y":635.94,"top":450,"bottom":821.88,"safeRadius":139.42},{"x":137.5,"y":640.63,"top":450,"bottom":831.25,"safeRadius":141.07},{"x":150,"y":651.56,"top":450,"bottom":853.13,"safeRadius":135.21},{"x":162.5,"y":673.44,"top":450,"bottom":896.88,"safeRadius":123.74},{"x":175,"y":681.25,"top":450,"bottom":912.5,"safeRadius":126.24},{"x":187.5,"y":682.81,"top":450,"bottom":915.63,"safeRadius":133.31},{"x":200,"y":681.25,"top":450,"bottom":912.5,"safeRadius":141.32},{"x":212.5,"y":681.25,"top":450,"bottom":912.5,"safeRadius":145.46},{"x":225,"y":684.38,"top":453.13,"bottom":915.63,"safeRadius":147.1},{"x":237.5,"y":692.19,"top":459.38,"bottom":925,"safeRadius":143.74},{"x":250,"y":704.69,"top":471.88,"bottom":937.5,"safeRadius":137.89},{"x":262.5,"y":720.31,"top":484.38,"bottom":956.25,"safeRadius":136.85},{"x":275,"y":734.38,"top":493.75,"bottom":975,"safeRadius":142.28},{"x":287.5,"y":740.63,"top":496.88,"bottom":984.38,"safeRadius":150.21},{"x":300,"y":746.88,"top":500,"bottom":993.75,"safeRadius":158.14},{"x":312.5,"y":751.56,"top":503.13,"bottom":1000,"safeRadius":162.96},{"x":325,"y":760.94,"top":515.63,"bottom":1006.25,"safeRadius":159.6},{"x":337.5,"y":773.44,"top":534.38,"bottom":1012.5,"safeRadius":153.74},{"x":350,"y":784.38,"top":546.88,"bottom":1021.88,"safeRadius":150.39},{"x":362.5,"y":790.63,"top":550,"bottom":1031.25,"safeRadius":150.99},{"x":375,"y":795.31,"top":553.13,"bottom":1037.5,"safeRadius":154.53},{"x":387.5,"y":803.13,"top":562.5,"bottom":1043.75,"safeRadius":158.06},{"x":400,"y":809.38,"top":575,"bottom":1043.75,"safeRadius":165.13},{"x":412.5,"y":812.5,"top":578.13,"bottom":1046.88,"safeRadius":171.17},{"x":425,"y":814.06,"top":581.25,"bottom":1046.88,"safeRadius":171.24},{"x":437.5,"y":814.06,"top":578.13,"bottom":1050,"safeRadius":167.1},{"x":450,"y":814.06,"top":578.13,"bottom":1050,"safeRadius":162.96},{"x":462.5,"y":810.94,"top":571.88,"bottom":1050,"safeRadius":156.32},{"x":475,"y":809.38,"top":568.75,"bottom":1050,"safeRadius":149.68},{"x":487.5,"y":809.38,"top":568.75,"bottom":1050,"safeRadius":145.53},{"x":500,"y":814.06,"top":581.25,"bottom":1046.88,"safeRadius":146.39},{"x":512.5,"y":825,"top":606.25,"bottom":1043.75,"safeRadius":149.75},{"x":525,"y":843.75,"top":643.75,"bottom":1043.75,"safeRadius":160.61},{"x":537.5,"y":848.44,"top":653.13,"bottom":1043.75,"safeRadius":157.5},{"x":550,"y":850,"top":656.25,"bottom":1043.75,"safeRadius":157.5},{"x":562.5,"y":851.56,"top":656.25,"bottom":1046.88,"safeRadius":157.5},{"x":575,"y":848.44,"top":650,"bottom":1046.88,"safeRadius":155.56},{"x":587.5,"y":845.31,"top":643.75,"bottom":1046.88,"safeRadius":152.03},{"x":600,"y":835.94,"top":628.13,"bottom":1043.75,"safeRadius":155.39},{"x":612.5,"y":829.69,"top":621.88,"bottom":1037.5,"safeRadius":156.24},{"x":625,"y":820.31,"top":609.38,"bottom":1031.25,"safeRadius":155.71},{"x":637.5,"y":806.25,"top":587.5,"bottom":1025,"safeRadius":147.35},{"x":650,"y":776.56,"top":531.25,"bottom":1021.88,"safeRadius":128.99},{"x":662.5,"y":768.75,"top":518.75,"bottom":1018.75,"safeRadius":125.64},{"x":675,"y":764.06,"top":518.75,"bottom":1009.38,"safeRadius":127.28},{"x":687.5,"y":756.25,"top":512.5,"bottom":1000,"safeRadius":125.21},{"x":700,"y":746.88,"top":503.13,"bottom":990.63,"safeRadius":126.24},{"x":712.5,"y":731.25,"top":478.13,"bottom":984.38,"safeRadius":122.71},{"x":725,"y":714.06,"top":453.13,"bottom":975,"safeRadius":119.17},{"x":737.5,"y":703.13,"top":434.38,"bottom":971.88,"safeRadius":121.67},{"x":750,"y":695.31,"top":418.75,"bottom":971.88,"safeRadius":129.17},{"x":762.5,"y":690.63,"top":412.5,"bottom":968.75,"safeRadius":137.1},{"x":775,"y":687.5,"top":412.5,"bottom":962.5,"safeRadius":146.07},{"x":787.5,"y":678.13,"top":409.38,"bottom":946.88,"safeRadius":152.96},{"x":800,"y":670.31,"top":409.38,"bottom":931.25,"safeRadius":160.89},{"x":812.5,"y":660.94,"top":403.13,"bottom":918.75,"safeRadius":164.53},{"x":825,"y":653.13,"top":393.75,"bottom":912.5,"safeRadius":161.6},{"x":837.5,"y":640.63,"top":375,"bottom":906.25,"safeRadius":159.1},{"x":850,"y":631.25,"top":356.25,"bottom":906.25,"safeRadius":164.1},{"x":862.5,"y":625,"top":346.88,"bottom":903.13,"safeRadius":159.1},{"x":875,"y":618.75,"top":340.63,"bottom":896.88,"safeRadius":157.03},{"x":887.5,"y":609.38,"top":337.5,"bottom":881.25,"safeRadius":159.96},{"x":900,"y":600,"top":334.38,"bottom":865.63,"safeRadius":163.31},{"x":912.5,"y":595.31,"top":337.5,"bottom":853.13,"safeRadius":161.67},{"x":925,"y":589.06,"top":331.25,"bottom":846.88,"safeRadius":162.53},{"x":937.5,"y":582.81,"top":325,"bottom":840.63,"safeRadius":163.39},{"x":950,"y":578.13,"top":315.63,"bottom":840.63,"safeRadius":164.25},{"x":962.5,"y":573.44,"top":306.25,"bottom":840.63,"safeRadius":162.6},{"x":975,"y":570.31,"top":303.13,"bottom":837.5,"safeRadius":160.96},{"x":987.5,"y":567.19,"top":300,"bottom":834.38,"safeRadius":159.32},{"x":1000,"y":529.69,"top":296.88,"bottom":762.5,"safeRadius":185.18},{"x":1012.5,"y":525,"top":296.88,"bottom":753.13,"safeRadius":182.21},{"x":1025,"y":523.44,"top":296.88,"bottom":750,"safeRadius":172.21},{"x":1037.5,"y":523.44,"top":300,"bottom":746.88,"safeRadius":165.13},{"x":1050,"y":523.44,"top":300,"bottom":746.88,"safeRadius":158.06},{"x":1062.5,"y":523.44,"top":300,"bottom":746.88,"safeRadius":153.92},{"x":1075,"y":525,"top":306.25,"bottom":743.75,"safeRadius":149.78},{"x":1087.5,"y":525,"top":306.25,"bottom":743.75,"safeRadius":145.64},{"x":1100,"y":526.56,"top":309.38,"bottom":743.75,"safeRadius":143.99},{"x":1112.5,"y":528.13,"top":309.38,"bottom":746.88,"safeRadius":139.85},{"x":1125,"y":529.69,"top":309.38,"bottom":750,"safeRadius":131.75},{"x":1137.5,"y":534.38,"top":312.5,"bottom":756.25,"safeRadius":122.78},{"x":1150,"y":542.19,"top":321.88,"bottom":762.5,"safeRadius":115.89},{"x":1162.5,"y":554.69,"top":340.63,"bottom":768.75,"safeRadius":110.03},{"x":1175,"y":573.44,"top":371.88,"bottom":775,"safeRadius":109.6},{"x":1187.5,"y":585.94,"top":390.63,"bottom":781.25,"safeRadius":112.53},{"x":1200,"y":585.94,"top":384.38,"bottom":787.5,"safeRadius":108.39},{"x":1212.5,"y":576.56,"top":356.25,"bottom":796.88,"safeRadius":96.75},{"x":1225,"y":581.25,"top":353.13,"bottom":809.38,"safeRadius":95.1},{"x":1237.5,"y":593.75,"top":362.5,"bottom":825,"safeRadius":100.96},{"x":1250,"y":626.56,"top":425,"bottom":828.13,"safeRadius":124.32},{"x":1262.5,"y":651.56,"top":471.88,"bottom":831.25,"safeRadius":128.74},{"x":1275,"y":662.5,"top":487.5,"bottom":837.5,"safeRadius":127.1},{"x":1287.5,"y":670.31,"top":490.63,"bottom":850,"safeRadius":123.74},{"x":1300,"y":681.25,"top":484.38,"bottom":878.13,"safeRadius":121.67},{"x":1312.5,"y":681.25,"top":465.63,"bottom":896.88,"safeRadius":127.28},{"x":1325,"y":671.88,"top":440.63,"bottom":903.13,"safeRadius":139.35},{"x":1337.5,"y":665.63,"top":421.88,"bottom":909.38,"safeRadius":148.49},{"x":1350,"y":653.13,"top":390.63,"bottom":915.63,"safeRadius":153.49},{"x":1362.5,"y":645.31,"top":378.13,"bottom":912.5,"safeRadius":141.42},{"x":1375,"y":646.88,"top":384.38,"bottom":909.38,"safeRadius":133.31},{"x":1387.5,"y":650,"top":390.63,"bottom":909.38,"safeRadius":126.24},{"x":1400,"y":657.81,"top":396.88,"bottom":918.75,"safeRadius":124.5},{"x":1412.5,"y":665.63,"top":403.13,"bottom":928.13,"safeRadius":116.57},{"x":1425,"y":667.19,"top":406.25,"bottom":928.13,"safeRadius":107.6},{"x":1437.5,"y":675,"top":415.63,"bottom":934.38,"safeRadius":99.68},{"x":1450,"y":685.94,"top":431.25,"bottom":940.63,"safeRadius":93.82},{"x":1462.5,"y":701.56,"top":453.13,"bottom":950,"safeRadius":90.89},{"x":1475,"y":721.88,"top":490.63,"bottom":953.13,"safeRadius":98.99},{"x":1487.5,"y":743.75,"top":528.13,"bottom":959.38,"safeRadius":112.35},{"x":1500,"y":756.25,"top":546.88,"bottom":965.63,"safeRadius":118.21},{"x":1512.5,"y":764.06,"top":550,"bottom":978.13,"safeRadius":121.57},{"x":1525,"y":770.31,"top":556.25,"bottom":984.38,"safeRadius":122.43},{"x":1537.5,"y":804.69,"top":625,"bottom":984.38,"safeRadius":138.74},{"x":1550,"y":809.38,"top":634.38,"bottom":984.38,"safeRadius":140.39},{"x":1562.5,"y":809.38,"top":637.5,"bottom":981.25,"safeRadius":140},{"x":1575,"y":812.5,"top":637.5,"bottom":987.5,"safeRadius":143.54},{"x":1587.5,"y":817.19,"top":637.5,"bottom":996.88,"safeRadius":143.28},{"x":1600,"y":823.44,"top":631.25,"bottom":1015.63,"safeRadius":142.43},{"x":1612.5,"y":818.75,"top":615.63,"bottom":1021.88,"safeRadius":151.57},{"x":1625,"y":815.63,"top":603.13,"bottom":1028.13,"safeRadius":157.86},{"x":1637.5,"y":823.44,"top":600,"bottom":1046.88,"safeRadius":154.85},{"x":1650,"y":845.31,"top":600,"bottom":1090.63,"safeRadius":141.49},{"x":1662.5,"y":848.44,"top":600,"bottom":1096.88,"safeRadius":143.14},{"x":1675,"y":848.44,"top":596.88,"bottom":1100,"safeRadius":147.28},{"x":1687.5,"y":846.88,"top":593.75,"bottom":1100,"safeRadius":153.92},{"x":1700,"y":845.31,"top":590.63,"bottom":1100,"safeRadius":158.06},{"x":1712.5,"y":842.19,"top":587.5,"bottom":1096.88,"safeRadius":165.13},{"x":1725,"y":835.94,"top":575,"bottom":1096.88,"safeRadius":174.71},{"x":1737.5,"y":831.25,"top":562.5,"bottom":1100,"safeRadius":165.64},{"x":1750,"y":832.81,"top":556.25,"bottom":1109.38,"safeRadius":163.99},{"x":1762.5,"y":840.63,"top":550,"bottom":1131.25,"safeRadius":164.85},{"x":1775,"y":850,"top":546.88,"bottom":1153.13,"safeRadius":168.21},{"x":1787.5,"y":859.38,"top":559.38,"bottom":1159.38,"safeRadius":169.71},{"x":1800,"y":867.19,"top":571.88,"bottom":1162.5,"safeRadius":165.13},{"x":1812.5,"y":890.63,"top":621.88,"bottom":1159.38,"safeRadius":168.67},{"x":1825,"y":914.06,"top":662.5,"bottom":1165.63,"safeRadius":181.07},{"x":1837.5,"y":918.75,"top":668.75,"bottom":1168.75,"safeRadius":180.56},{"x":1850,"y":926.56,"top":675,"bottom":1178.13,"safeRadius":179.35},{"x":1862.5,"y":934.38,"top":675,"bottom":1193.75,"safeRadius":178.49},{"x":1875,"y":940.63,"top":675,"bottom":1206.25,"safeRadius":177.63},{"x":1887.5,"y":943.75,"top":675,"bottom":1212.5,"safeRadius":179.28},{"x":1900,"y":948.44,"top":681.25,"bottom":1215.63,"safeRadius":180.31},{"x":1912.5,"y":951.56,"top":693.75,"bottom":1209.38,"safeRadius":183.21},{"x":1925,"y":956.25,"top":703.13,"bottom":1209.38,"safeRadius":181.57},{"x":1937.5,"y":962.5,"top":715.63,"bottom":1209.38,"safeRadius":182.43},{"x":1950,"y":973.44,"top":737.5,"bottom":1209.38,"safeRadius":188.28},{"x":1962.5,"y":978.13,"top":746.88,"bottom":1209.38,"safeRadius":186.64},{"x":1975,"y":981.25,"top":753.13,"bottom":1209.38,"safeRadius":185},{"x":1987.5,"y":979.69,"top":756.25,"bottom":1203.13,"safeRadius":182.5},{"x":2000,"y":979.69,"top":756.25,"bottom":1203.13,"safeRadius":181.04},{"x":2012.5,"y":976.56,"top":753.13,"bottom":1200,"safeRadius":182.07},{"x":2025,"y":970.31,"top":743.75,"bottom":1196.88,"safeRadius":182.68},{"x":2037.5,"y":962.5,"top":728.13,"bottom":1196.88,"safeRadius":179.32},{"x":2050,"y":957.81,"top":718.75,"bottom":1196.88,"safeRadius":180.96},{"x":2062.5,"y":959.38,"top":721.88,"bottom":1196.88,"safeRadius":185.1},{"x":2075,"y":959.38,"top":721.88,"bottom":1196.88,"safeRadius":189.25},{"x":2087.5,"y":957.81,"top":715.63,"bottom":1200,"safeRadius":193.39},{"x":2100,"y":951.56,"top":696.88,"bottom":1206.25,"safeRadius":192.53},{"x":2112.5,"y":935.94,"top":662.5,"bottom":1209.38,"safeRadius":184.17},{"x":2125,"y":929.69,"top":650,"bottom":1209.38,"safeRadius":183.31},{"x":2137.5,"y":937.5,"top":653.13,"bottom":1221.88,"safeRadius":192.46},{"x":2150,"y":946.88,"top":659.38,"bottom":1234.38,"safeRadius":204.1},{"x":2162.5,"y":956.25,"top":662.5,"bottom":1250,"safeRadius":215.74},{"x":2175,"y":967.19,"top":675,"bottom":1259.38,"safeRadius":215.53},{"x":2187.5,"y":985.94,"top":684.38,"bottom":1287.5,"safeRadius":204.68},{"x":2200,"y":1003.13,"top":690.63,"bottom":1315.63,"safeRadius":196.32},{"x":2212.5,"y":1007.81,"top":690.63,"bottom":1325,"safeRadius":195.46},{"x":2225,"y":1006.25,"top":687.5,"bottom":1325,"safeRadius":202.1},{"x":2237.5,"y":1006.25,"top":684.38,"bottom":1328.13,"safeRadius":206.24},{"x":2250,"y":1007.81,"top":684.38,"bottom":1331.25,"safeRadius":207.89},{"x":2262.5,"y":1009.38,"top":681.25,"bottom":1337.5,"safeRadius":208.6},{"x":2275,"y":1009.38,"top":678.13,"bottom":1340.63,"safeRadius":202.99},{"x":2287.5,"y":1012.5,"top":678.13,"bottom":1346.88,"safeRadius":200.49},{"x":2300,"y":1018.75,"top":678.13,"bottom":1359.38,"safeRadius":201.35},{"x":2312.5,"y":1028.13,"top":675,"bottom":1381.25,"safeRadius":200.13},{"x":2325,"y":1029.69,"top":678.13,"bottom":1381.25,"safeRadius":191.17},{"x":2337.5,"y":1031.25,"top":687.5,"bottom":1375,"safeRadius":181.17},{"x":2350,"y":1032.81,"top":700,"bottom":1365.63,"safeRadius":172.21},{"x":2362.5,"y":1040.63,"top":715.63,"bottom":1365.63,"safeRadius":165.13},{"x":2375,"y":1051.56,"top":731.25,"bottom":1371.88,"safeRadius":165.13},{"x":2387.5,"y":1059.38,"top":740.63,"bottom":1378.13,"safeRadius":162.63},{"x":2400,"y":1076.56,"top":753.13,"bottom":1400,"safeRadius":173.06},{"x":2412.5,"y":1126.56,"top":771.88,"bottom":1481.25,"safeRadius":208.89},{"x":2425,"y":1140.63,"top":793.75,"bottom":1487.5,"safeRadius":203.03},{"x":2437.5,"y":1151.56,"top":818.75,"bottom":1484.38,"safeRadius":197.18},{"x":2450,"y":1156.25,"top":831.25,"bottom":1481.25,"safeRadius":198.82},{"x":2462.5,"y":1156.25,"top":837.5,"bottom":1475,"safeRadius":202.96},{"x":2475,"y":1157.81,"top":840.63,"bottom":1475,"safeRadius":204.6},{"x":2487.5,"y":1159.38,"top":843.75,"bottom":1475,"safeRadius":208.74},{"x":2500,"y":1179.69,"top":884.38,"bottom":1475,"safeRadius":195.39},{"x":2512.5,"y":1189.06,"top":906.25,"bottom":1471.88,"safeRadius":192.03},{"x":2525,"y":1192.19,"top":915.63,"bottom":1468.75,"safeRadius":193.67},{"x":2537.5,"y":1193.75,"top":921.88,"bottom":1465.63,"safeRadius":197.81},{"x":2550,"y":1193.75,"top":928.13,"bottom":1459.38,"safeRadius":201.95},{"x":2562.5,"y":1189.06,"top":928.13,"bottom":1450,"safeRadius":208.6},{"x":2575,"y":1185.94,"top":925,"bottom":1446.88,"safeRadius":207.68},{"x":2587.5,"y":1179.69,"top":921.88,"bottom":1437.5,"safeRadius":208.54},{"x":2600,"y":1170.31,"top":906.25,"bottom":1434.38,"safeRadius":208.71},{"x":2612.5,"y":1157.81,"top":887.5,"bottom":1428.13,"safeRadius":202.86},{"x":2625,"y":1146.88,"top":865.63,"bottom":1428.13,"safeRadius":197},{"x":2637.5,"y":1129.69,"top":831.25,"bottom":1428.13,"safeRadius":188.64},{"x":2650,"y":1115.63,"top":800,"bottom":1431.25,"safeRadius":180.28},{"x":2662.5,"y":1109.38,"top":781.25,"bottom":1437.5,"safeRadius":179.42},{"x":2675,"y":1106.25,"top":768.75,"bottom":1443.75,"safeRadius":181.07},{"x":2687.5,"y":1106.25,"top":762.5,"bottom":1450,"safeRadius":185.21},{"x":2700,"y":1103.13,"top":750,"bottom":1456.25,"safeRadius":186.85},{"x":2712.5,"y":1098.44,"top":734.38,"bottom":1462.5,"safeRadius":188.49},{"x":2725,"y":1095.31,"top":725,"bottom":1465.63,"safeRadius":190.13},{"x":2737.5,"y":1089.06,"top":721.88,"bottom":1456.25,"safeRadius":189.28},{"x":2750,"y":1084.38,"top":721.88,"bottom":1446.88,"safeRadius":189.88},{"x":2762.5,"y":1076.56,"top":715.63,"bottom":1437.5,"safeRadius":192.38},{"x":2775,"y":1068.75,"top":709.38,"bottom":1428.13,"safeRadius":195.92},{"x":2787.5,"y":1059.38,"top":690.63,"bottom":1428.13,"safeRadius":200.49},{"x":2800,"y":1043.75,"top":659.38,"bottom":1428.13,"safeRadius":201.53},{"x":2812.5,"y":1031.25,"top":634.38,"bottom":1428.13,"safeRadius":206.95},{"x":2825,"y":1020.31,"top":615.63,"bottom":1425,"safeRadius":213.85},{"x":2837.5,"y":1010.94,"top":603.13,"bottom":1418.75,"safeRadius":220.74},{"x":2850,"y":1003.13,"top":596.88,"bottom":1409.38,"safeRadius":227.63},{"x":2862.5,"y":996.88,"top":593.75,"bottom":1400,"safeRadius":225.24},{"x":2875,"y":993.75,"top":590.63,"bottom":1396.88,"safeRadius":219.2},{"x":2887.5,"y":992.19,"top":590.63,"bottom":1393.75,"safeRadius":214.63},{"x":2900,"y":987.5,"top":587.5,"bottom":1387.5,"safeRadius":215.49},{"x":2912.5,"y":975,"top":584.38,"bottom":1365.63,"safeRadius":221.35},{"x":2925,"y":956.25,"top":568.75,"bottom":1343.75,"safeRadius":232.21},{"x":2937.5,"y":943.75,"top":553.13,"bottom":1334.38,"safeRadius":238.06},{"x":2950,"y":932.81,"top":534.38,"bottom":1331.25,"safeRadius":233.17},{"x":2962.5,"y":929.69,"top":531.25,"bottom":1328.13,"safeRadius":224.2},{"x":2975,"y":918.75,"top":515.63,"bottom":1321.88,"safeRadius":220.67},{"x":2987.5,"y":885.94,"top":475,"bottom":1296.88,"safeRadius":227.74},{"x":3000,"y":850,"top":443.75,"bottom":1256.25,"safeRadius":225.24},{"x":3012.5,"y":834.38,"top":425,"bottom":1243.75,"safeRadius":229.81},{"x":3025,"y":821.88,"top":412.5,"bottom":1231.25,"safeRadius":231.85},{"x":3037.5,"y":814.06,"top":406.25,"bottom":1221.88,"safeRadius":230.99},{"x":3050,"y":812.5,"top":421.88,"bottom":1203.13,"safeRadius":232.63},{"x":3062.5,"y":810.94,"top":434.38,"bottom":1187.5,"safeRadius":227.74},{"x":3075,"y":806.25,"top":431.25,"bottom":1181.25,"safeRadius":220.67},{"x":3087.5,"y":798.44,"top":418.75,"bottom":1178.13,"safeRadius":213.6},{"x":3100,"y":790.63,"top":403.13,"bottom":1178.13,"safeRadius":207.56},{"x":3112.5,"y":787.5,"top":396.88,"bottom":1178.13,"safeRadius":200.49},{"x":3125,"y":787.5,"top":396.88,"bottom":1178.13,"safeRadius":193.42},{"x":3137.5,"y":785.94,"top":396.88,"bottom":1175,"safeRadius":186.35},{"x":3150,"y":770.31,"top":393.75,"bottom":1146.88,"safeRadius":192.81},{"x":3162.5,"y":756.25,"top":393.75,"bottom":1118.75,"safeRadius":201.17},{"x":3175,"y":739.06,"top":381.25,"bottom":1096.88,"safeRadius":209.53},{"x":3187.5,"y":726.56,"top":368.75,"bottom":1084.38,"safeRadius":204.71},{"x":3200,"y":709.38,"top":343.75,"bottom":1075,"safeRadius":200.92},{"x":3212.5,"y":700,"top":331.25,"bottom":1068.75,"safeRadius":194.45},{"x":3225,"y":693.75,"top":325,"bottom":1062.5,"safeRadius":189.88},{"x":3237.5,"y":685.94,"top":321.88,"bottom":1050,"safeRadius":188.85},{"x":3250,"y":678.13,"top":318.75,"bottom":1037.5,"safeRadius":191.35},{"x":3262.5,"y":664.06,"top":315.63,"bottom":1012.5,"safeRadius":195.92},{"x":3275,"y":648.44,"top":312.5,"bottom":984.38,"safeRadius":197.99},{"x":3287.5,"y":634.38,"top":309.38,"bottom":959.38,"safeRadius":197.99},{"x":3300,"y":628.13,"top":309.38,"bottom":946.88,"safeRadius":195.92},{"x":3312.5,"y":626.56,"top":309.38,"bottom":943.75,"safeRadius":189.88},{"x":3325,"y":625,"top":309.38,"bottom":940.63,"safeRadius":185.31},{"x":3337.5,"y":623.44,"top":309.38,"bottom":937.5,"safeRadius":180.74},{"x":3350,"y":625,"top":309.38,"bottom":940.63,"safeRadius":176.6},{"x":3362.5,"y":626.56,"top":312.5,"bottom":940.63,"safeRadius":169.96},{"x":3375,"y":626.56,"top":312.5,"bottom":940.63,"safeRadius":165.81},{"x":3387.5,"y":589.06,"top":315.63,"bottom":862.5,"safeRadius":191.67},{"x":3400,"y":584.38,"top":318.75,"bottom":850,"safeRadius":192.53},{"x":3412.5,"y":584.38,"top":321.88,"bottom":846.88,"safeRadius":188.39},{"x":3425,"y":587.5,"top":334.38,"bottom":840.63,"safeRadius":181.75},{"x":3437.5,"y":587.5,"top":343.75,"bottom":831.25,"safeRadius":177.6},{"x":3450,"y":584.38,"top":350,"bottom":818.75,"safeRadius":175.96},{"x":3462.5,"y":578.13,"top":353.13,"bottom":803.13,"safeRadius":176.82},{"x":3475,"y":576.56,"top":359.38,"bottom":793.75,"safeRadius":172.68},{"x":3487.5,"y":573.44,"top":362.5,"bottom":784.38,"safeRadius":171.04},{"x":3500,"y":571.88,"top":362.5,"bottom":781.25,"safeRadius":170},{"x":3512.5,"y":571.88,"top":362.5,"bottom":781.25,"safeRadius":170},{"x":3525,"y":573.44,"top":362.5,"bottom":784.38,"safeRadius":170},{"x":3537.5,"y":571.88,"top":359.38,"bottom":784.38,"safeRadius":173.54},{"x":3550,"y":570.31,"top":356.25,"bottom":784.38,"safeRadius":168.99},{"x":3562.5,"y":570.31,"top":350,"bottom":790.63,"safeRadius":158.99},{"x":3575,"y":573.44,"top":346.88,"bottom":800,"safeRadius":150.03},{"x":3587.5,"y":576.56,"top":346.88,"bottom":806.25,"safeRadius":141.07},{"x":3600,"y":585.94,"top":346.88,"bottom":825,"safeRadius":134.17},{"x":3612.5,"y":589.06,"top":346.88,"bottom":831.25,"safeRadius":125.21},{"x":3625,"y":587.5,"top":346.88,"bottom":828.13,"safeRadius":114.6},{"x":3637.5,"y":592.19,"top":353.13,"bottom":831.25,"safeRadius":109.6},{"x":3650,"y":598.44,"top":362.5,"bottom":834.38,"safeRadius":108.99},{"x":3662.5,"y":604.69,"top":368.75,"bottom":840.63,"safeRadius":109.6},{"x":3675,"y":612.5,"top":375,"bottom":850,"safeRadius":102.96},{"x":3687.5,"y":634.38,"top":381.25,"bottom":887.5,"safeRadius":102.53},{"x":3700,"y":650,"top":393.75,"bottom":906.25,"safeRadius":108.99},{"x":3712.5,"y":654.69,"top":406.25,"bottom":903.13,"safeRadius":109.85},{"x":3725,"y":696.88,"top":490.63,"bottom":903.13,"safeRadius":138.21},{"x":3737.5,"y":703.13,"top":503.13,"bottom":903.13,"safeRadius":137.53},{"x":3750,"y":707.81,"top":509.38,"bottom":906.25,"safeRadius":136.67},{"x":3762.5,"y":714.06,"top":518.75,"bottom":909.38,"safeRadius":135.81},{"x":3775,"y":732.81,"top":546.88,"bottom":918.75,"safeRadius":127.28},{"x":3787.5,"y":740.63,"top":553.13,"bottom":928.13,"safeRadius":129.78},{"x":3800,"y":750,"top":556.25,"bottom":943.75,"safeRadius":127.28},{"x":3812.5,"y":764.06,"top":556.25,"bottom":971.88,"safeRadius":129.78},{"x":3825,"y":771.88,"top":556.25,"bottom":987.5,"safeRadius":130.64},{"x":3837.5,"y":773.44,"top":556.25,"bottom":990.63,"safeRadius":128.99},{"x":3850,"y":778.13,"top":562.5,"bottom":993.75,"safeRadius":126.24},{"x":3862.5,"y":781.25,"top":565.63,"bottom":996.88,"safeRadius":120.21},{"x":3875,"y":789.06,"top":578.13,"bottom":1000,"safeRadius":115.03},{"x":3887.5,"y":800,"top":596.88,"bottom":1003.13,"safeRadius":108.99},{"x":3900,"y":817.19,"top":631.25,"bottom":1003.13,"safeRadius":105.46},{"x":3912.5,"y":823.44,"top":643.75,"bottom":1003.13,"safeRadius":97.96},{"x":3925,"y":829.69,"top":653.13,"bottom":1006.25,"safeRadius":94.42},{"x":3937.5,"y":835.94,"top":659.38,"bottom":1012.5,"safeRadius":93.39},{"x":3950,"y":846.88,"top":665.63,"bottom":1028.13,"safeRadius":95.89},{"x":3962.5,"y":870.31,"top":671.88,"bottom":1068.75,"safeRadius":111.75},{"x":3975,"y":895.31,"top":693.75,"bottom":1096.88,"safeRadius":109.07},{"x":3987.5,"y":910.94,"top":721.88,"bottom":1100,"safeRadius":100.71},{"x":4000,"y":923.44,"top":746.88,"bottom":1100,"safeRadius":94.85},{"x":4012.5,"y":929.69,"top":756.25,"bottom":1103.13,"safeRadius":94.42},{"x":4025,"y":934.38,"top":762.5,"bottom":1106.25,"safeRadius":97.96},{"x":4037.5,"y":943.75,"top":765.63,"bottom":1121.88,"safeRadius":101.49},{"x":4050,"y":953.13,"top":765.63,"bottom":1140.63,"safeRadius":106.49},{"x":4062.5,"y":956.25,"top":762.5,"bottom":1150,"safeRadius":115.46},{"x":4075,"y":954.69,"top":753.13,"bottom":1156.25,"safeRadius":125.46},{"x":4087.5,"y":943.75,"top":725,"bottom":1162.5,"safeRadius":139.6},{"x":4100,"y":928.13,"top":687.5,"bottom":1168.75,"safeRadius":148.03},{"x":4112.5,"y":925,"top":678.13,"bottom":1171.88,"safeRadius":149.68},{"x":4125,"y":920.31,"top":671.88,"bottom":1168.75,"safeRadius":151.32},{"x":4137.5,"y":921.88,"top":671.88,"bottom":1171.88,"safeRadius":155.46},{"x":4150,"y":918.75,"top":668.75,"bottom":1168.75,"safeRadius":157.1},{"x":4162.5,"y":918.75,"top":665.63,"bottom":1171.88,"safeRadius":161.24},{"x":4175,"y":915.63,"top":653.13,"bottom":1178.13,"safeRadius":162.89},{"x":4187.5,"y":909.38,"top":631.25,"bottom":1187.5,"safeRadius":162.03},{"x":4200,"y":903.13,"top":609.38,"bottom":1196.88,"safeRadius":161.6},{"x":4212.5,"y":900,"top":600,"bottom":1200,"safeRadius":165.13},{"x":4225,"y":896.88,"top":590.63,"bottom":1203.13,"safeRadius":171.17},{"x":4237.5,"y":896.88,"top":587.5,"bottom":1206.25,"safeRadius":179.28},{"x":4250,"y":889.06,"top":571.88,"bottom":1206.25,"safeRadius":186.78},{"x":4262.5,"y":876.56,"top":546.88,"bottom":1206.25,"safeRadius":192.63},{"x":4275,"y":867.19,"top":528.13,"bottom":1206.25,"safeRadius":199.53},{"x":4287.5,"y":842.19,"top":481.25,"bottom":1203.13,"safeRadius":187.46},{"x":4300,"y":829.69,"top":456.25,"bottom":1203.13,"safeRadius":181.6},{"x":4312.5,"y":823.44,"top":446.88,"bottom":1200,"safeRadius":180.74},{"x":4325,"y":818.75,"top":440.63,"bottom":1196.88,"safeRadius":181.78},{"x":4337.5,"y":815.63,"top":437.5,"bottom":1193.75,"safeRadius":186.35},{"x":4350,"y":807.81,"top":428.13,"bottom":1187.5,"safeRadius":193.42},{"x":4362.5,"y":798.44,"top":415.63,"bottom":1181.25,"safeRadius":197.99},{"x":4375,"y":782.81,"top":390.63,"bottom":1175,"safeRadius":196.04},{"x":4387.5,"y":762.5,"top":356.25,"bottom":1168.75,"safeRadius":192.68},{"x":4400,"y":751.56,"top":343.75,"bottom":1159.38,"safeRadius":185.78},{"x":4412.5,"y":743.75,"top":337.5,"bottom":1150,"safeRadius":178.89},{"x":4425,"y":739.06,"top":331.25,"bottom":1146.88,"safeRadius":169.93},{"x":4437.5,"y":735.94,"top":331.25,"bottom":1140.63,"safeRadius":160.96},{"x":4450,"y":732.81,"top":328.13,"bottom":1137.5,"safeRadius":152},{"x":4462.5,"y":726.56,"top":328.13,"bottom":1125,"safeRadius":144.07},{"x":4475,"y":715.63,"top":325,"bottom":1106.25,"safeRadius":138.21},{"x":4487.5,"y":704.69,"top":325,"bottom":1084.38,"safeRadius":131.32},{"x":4500,"y":695.31,"top":318.75,"bottom":1071.88,"safeRadius":124.42},{"x":4512.5,"y":689.06,"top":315.63,"bottom":1062.5,"safeRadius":116.49},{"x":4525,"y":685.94,"top":315.63,"bottom":1056.25,"safeRadius":107.53},{"x":4537.5,"y":689.06,"top":325,"bottom":1053.13,"safeRadius":97.96},{"x":4550,"y":696.88,"top":346.88,"bottom":1046.88,"safeRadius":86.32},{"x":4562.5,"y":700,"top":362.5,"bottom":1037.5,"safeRadius":76.75},{"x":4575,"y":687.5,"top":365.63,"bottom":1009.38,"safeRadius":76.75},{"x":4587.5,"y":645.31,"top":359.38,"bottom":931.25,"safeRadius":97.96},{"x":4600,"y":628.13,"top":340.63,"bottom":915.63,"safeRadius":108.39},{"x":4612.5,"y":610.94,"top":318.75,"bottom":903.13,"safeRadius":116.75},{"x":4625,"y":542.19,"top":315.63,"bottom":768.75,"safeRadius":143.21},{"x":4637.5,"y":535.94,"top":318.75,"bottom":753.13,"safeRadius":134.07},{"x":4650,"y":539.06,"top":331.25,"bottom":746.88,"safeRadius":132.43},{"x":4662.5,"y":548.44,"top":359.38,"bottom":737.5,"safeRadius":135.78},{"x":4675,"y":556.25,"top":384.38,"bottom":728.13,"safeRadius":136.64},{"x":4687.5,"y":559.38,"top":393.75,"bottom":725,"safeRadius":135},{"x":4700,"y":554.69,"top":390.63,"bottom":718.75,"safeRadius":135},{"x":4712.5,"y":546.88,"top":375,"bottom":718.75,"safeRadius":132.25},{"x":4725,"y":539.06,"top":359.38,"bottom":718.75,"safeRadius":131.39},{"x":4737.5,"y":534.38,"top":350,"bottom":718.75,"safeRadius":130.53},{"x":4750,"y":523.44,"top":334.38,"bottom":712.5,"safeRadius":127.18},{"x":4762.5,"y":514.06,"top":321.88,"bottom":706.25,"safeRadius":123.82},{"x":4775,"y":501.56,"top":303.13,"bottom":700,"safeRadius":117.96},{"x":4787.5,"y":490.63,"top":284.38,"bottom":696.88,"safeRadius":112.1},{"x":4796.88,"y":485.94,"top":278.13,"bottom":693.75,"safeRadius":113.14}],"length":6075.7,"minConservativeRadius":76.7,"verticalSpan":707.8},{"id":"narrow","name":"窄缝 · 采尘深径","points":[{"x":0,"y":2018.75,"top":1853.13,"bottom":2184.38,"safeRadius":131.75},{"x":12.5,"y":2020.31,"top":1859.38,"bottom":2181.25,"safeRadius":125.1},{"x":25,"y":2020.31,"top":1865.63,"bottom":2175,"safeRadius":120.96},{"x":37.5,"y":2021.88,"top":1871.88,"bottom":2171.88,"safeRadius":116.82},{"x":50,"y":2018.75,"top":1875,"bottom":2162.5,"safeRadius":115.18},{"x":62.5,"y":2014.06,"top":1875,"bottom":2153.13,"safeRadius":113.14},{"x":75,"y":2010.94,"top":1875,"bottom":2146.88,"safeRadius":105.03},{"x":87.5,"y":2007.81,"top":1871.88,"bottom":2143.75,"safeRadius":95.46},{"x":100,"y":2004.69,"top":1865.63,"bottom":2143.75,"safeRadius":87.35},{"x":112.5,"y":2001.56,"top":1859.38,"bottom":2143.75,"safeRadius":77.78},{"x":125,"y":2004.69,"top":1859.38,"bottom":2150,"safeRadius":74.25},{"x":137.5,"y":2012.5,"top":1871.88,"bottom":2153.13,"safeRadius":74.68},{"x":150,"y":2031.25,"top":1903.13,"bottom":2159.38,"safeRadius":85.53},{"x":162.5,"y":2043.75,"top":1921.88,"bottom":2165.63,"safeRadius":91.39},{"x":175,"y":2053.13,"top":1931.25,"bottom":2175,"safeRadius":94.75},{"x":187.5,"y":2068.75,"top":1943.75,"bottom":2193.75,"safeRadius":87},{"x":200,"y":2078.13,"top":1950,"bottom":2206.25,"safeRadius":83.64},{"x":212.5,"y":2085.94,"top":1953.13,"bottom":2218.75,"safeRadius":80.28},{"x":225,"y":2090.63,"top":1959.38,"bottom":2221.88,"safeRadius":82.78},{"x":237.5,"y":2092.19,"top":1959.38,"bottom":2225,"safeRadius":87.35},{"x":250,"y":2093.75,"top":1962.5,"bottom":2225,"safeRadius":93.39},{"x":262.5,"y":2092.19,"top":1959.38,"bottom":2225,"safeRadius":98.99},{"x":275,"y":2090.63,"top":1956.25,"bottom":2225,"safeRadius":108.57},{"x":287.5,"y":2089.06,"top":1953.13,"bottom":2225,"safeRadius":106.07},{"x":300,"y":2087.5,"top":1946.88,"bottom":2228.13,"safeRadius":101.49},{"x":312.5,"y":2085.94,"top":1946.88,"bottom":2225,"safeRadius":94.42},{"x":325,"y":2082.81,"top":1943.75,"bottom":2221.88,"safeRadius":88.39},{"x":337.5,"y":2079.69,"top":1946.88,"bottom":2212.5,"safeRadius":84.85},{"x":350,"y":2078.13,"top":1950,"bottom":2206.25,"safeRadius":82.78},{"x":362.5,"y":2073.44,"top":1946.88,"bottom":2200,"safeRadius":80.28},{"x":375,"y":2065.63,"top":1943.75,"bottom":2187.5,"safeRadius":83.64},{"x":387.5,"y":2053.13,"top":1934.38,"bottom":2171.88,"safeRadius":89.5},{"x":400,"y":2037.5,"top":1915.63,"bottom":2159.38,"safeRadius":86.82},{"x":412.5,"y":2021.88,"top":1890.63,"bottom":2153.13,"safeRadius":78.46},{"x":425,"y":2010.94,"top":1878.13,"bottom":2143.75,"safeRadius":75.1},{"x":437.5,"y":2006.25,"top":1871.88,"bottom":2140.63,"safeRadius":74.25},{"x":450,"y":2003.13,"top":1865.63,"bottom":2140.63,"safeRadius":77.78},{"x":462.5,"y":1998.44,"top":1859.38,"bottom":2137.5,"safeRadius":83.82},{"x":475,"y":1987.5,"top":1840.63,"bottom":2134.38,"safeRadius":87.35},{"x":487.5,"y":1973.44,"top":1815.63,"bottom":2131.25,"safeRadius":92.78},{"x":500,"y":1959.38,"top":1803.13,"bottom":2115.63,"safeRadius":93.64},{"x":512.5,"y":1946.88,"top":1796.88,"bottom":2096.88,"safeRadius":87.78},{"x":525,"y":1935.94,"top":1790.63,"bottom":2081.25,"safeRadius":84.85},{"x":537.5,"y":1932.81,"top":1790.63,"bottom":2075,"safeRadius":88.39},{"x":550,"y":1929.69,"top":1787.5,"bottom":2071.88,"safeRadius":95.46},{"x":562.5,"y":1926.56,"top":1781.25,"bottom":2071.88,"safeRadius":102.53},{"x":575,"y":1923.44,"top":1778.13,"bottom":2068.75,"safeRadius":107.6},{"x":587.5,"y":1918.75,"top":1775,"bottom":2062.5,"safeRadius":108.46},{"x":600,"y":1909.38,"top":1768.75,"bottom":2050,"safeRadius":111.82},{"x":612.5,"y":1900,"top":1759.38,"bottom":2040.63,"safeRadius":110.78},{"x":625,"y":1893.75,"top":1753.13,"bottom":2034.38,"safeRadius":109.93},{"x":637.5,"y":1890.63,"top":1750,"bottom":2031.25,"safeRadius":111.57},{"x":650,"y":1890.63,"top":1750,"bottom":2031.25,"safeRadius":115.71},{"x":662.5,"y":1890.63,"top":1750,"bottom":2031.25,"safeRadius":115},{"x":675,"y":1889.06,"top":1750,"bottom":2028.13,"safeRadius":112.25},{"x":687.5,"y":1885.94,"top":1750,"bottom":2021.88,"safeRadius":110.61},{"x":700,"y":1881.25,"top":1746.88,"bottom":2015.63,"safeRadius":110},{"x":712.5,"y":1878.13,"top":1743.75,"bottom":2012.5,"safeRadius":111.64},{"x":725,"y":1878.13,"top":1740.63,"bottom":2015.63,"safeRadius":112.5},{"x":737.5,"y":1879.69,"top":1737.5,"bottom":2021.88,"safeRadius":114.14},{"x":750,"y":1884.38,"top":1734.38,"bottom":2034.38,"safeRadius":115.78},{"x":762.5,"y":1893.75,"top":1734.38,"bottom":2053.13,"safeRadius":112.43},{"x":775,"y":1901.56,"top":1743.75,"bottom":2059.38,"safeRadius":109.07},{"x":787.5,"y":1909.38,"top":1750,"bottom":2068.75,"safeRadius":108.21},{"x":800,"y":1937.5,"top":1756.25,"bottom":2118.75,"safeRadius":89.85},{"x":812.5,"y":1956.25,"top":1759.38,"bottom":2153.13,"safeRadius":81.32},{"x":825,"y":1965.63,"top":1762.5,"bottom":2168.75,"safeRadius":86.32},{"x":837.5,"y":1973.44,"top":1765.63,"bottom":2181.25,"safeRadius":90.71},{"x":850,"y":1978.13,"top":1762.5,"bottom":2193.75,"safeRadius":92.35},{"x":862.5,"y":1981.25,"top":1759.38,"bottom":2203.13,"safeRadius":95.46},{"x":875,"y":1982.81,"top":1756.25,"bottom":2209.38,"safeRadius":101.49},{"x":887.5,"y":1981.25,"top":1753.13,"bottom":2209.38,"safeRadius":112.1},{"x":900,"y":1979.69,"top":1753.13,"bottom":2206.25,"safeRadius":121.67},{"x":912.5,"y":1979.69,"top":1756.25,"bottom":2203.13,"safeRadius":116.67},{"x":925,"y":1987.5,"top":1765.63,"bottom":2209.38,"safeRadius":112.1},{"x":937.5,"y":2003.13,"top":1787.5,"bottom":2218.75,"safeRadius":115.64},{"x":950,"y":2015.63,"top":1803.13,"bottom":2228.13,"safeRadius":119.6},{"x":962.5,"y":2029.69,"top":1825,"bottom":2234.38,"safeRadius":127.96},{"x":975,"y":2042.19,"top":1834.38,"bottom":2250,"safeRadius":133.82},{"x":987.5,"y":2067.19,"top":1846.88,"bottom":2287.5,"safeRadius":136.32},{"x":1000,"y":2081.25,"top":1862.5,"bottom":2300,"safeRadius":130.46},{"x":1012.5,"y":2093.75,"top":1881.25,"bottom":2306.25,"safeRadius":124.6},{"x":1025,"y":2104.69,"top":1896.88,"bottom":2312.5,"safeRadius":119.6},{"x":1037.5,"y":2110.94,"top":1906.25,"bottom":2315.63,"safeRadius":120.21},{"x":1050,"y":2115.63,"top":1912.5,"bottom":2318.75,"safeRadius":116.67},{"x":1062.5,"y":2117.19,"top":1912.5,"bottom":2321.88,"safeRadius":113.14},{"x":1075,"y":2118.75,"top":1912.5,"bottom":2325,"safeRadius":107.53},{"x":1087.5,"y":2121.88,"top":1912.5,"bottom":2331.25,"safeRadius":105.03},{"x":1100,"y":2129.69,"top":1918.75,"bottom":2340.63,"safeRadius":108.39},{"x":1112.5,"y":2135.94,"top":1928.13,"bottom":2343.75,"safeRadius":109.25},{"x":1125,"y":2154.69,"top":1962.5,"bottom":2346.88,"safeRadius":120.1},{"x":1137.5,"y":2173.44,"top":1996.88,"bottom":2350,"safeRadius":130.96},{"x":1150,"y":2182.81,"top":2015.63,"bottom":2350,"safeRadius":134.32},{"x":1162.5,"y":2189.06,"top":2025,"bottom":2353.13,"safeRadius":134.57},{"x":1175,"y":2196.88,"top":2031.25,"bottom":2362.5,"safeRadius":133.11},{"x":1187.5,"y":2210.94,"top":2034.38,"bottom":2387.5,"safeRadius":124.75},{"x":1200,"y":2235.94,"top":2034.38,"bottom":2437.5,"safeRadius":108.89},{"x":1212.5,"y":2234.38,"top":2028.13,"bottom":2440.63,"safeRadius":115.53},{"x":1225,"y":2231.25,"top":2025,"bottom":2437.5,"safeRadius":122.18},{"x":1237.5,"y":2228.13,"top":2025,"bottom":2431.25,"safeRadius":128.82},{"x":1250,"y":2231.25,"top":2028.13,"bottom":2434.38,"safeRadius":130.46},{"x":1262.5,"y":2235.94,"top":2031.25,"bottom":2440.63,"safeRadius":129.6},{"x":1275,"y":2245.31,"top":2037.5,"bottom":2453.13,"safeRadius":126.24},{"x":1287.5,"y":2275,"top":2050,"bottom":2500,"safeRadius":119.17},{"x":1300,"y":2282.81,"top":2059.38,"bottom":2506.25,"safeRadius":125.64},{"x":1312.5,"y":2285.94,"top":2065.63,"bottom":2506.25,"safeRadius":126.24},{"x":1325,"y":2284.38,"top":2068.75,"bottom":2500,"safeRadius":116.67},{"x":1337.5,"y":2281.25,"top":2068.75,"bottom":2493.75,"safeRadius":108.57},{"x":1350,"y":2276.56,"top":2068.75,"bottom":2484.38,"safeRadius":98.99},{"x":1362.5,"y":2273.44,"top":2071.88,"bottom":2475,"safeRadius":90.89},{"x":1375,"y":2276.56,"top":2084.38,"bottom":2468.75,"safeRadius":88.82},{"x":1387.5,"y":2282.81,"top":2100,"bottom":2465.63,"safeRadius":89.68},{"x":1400,"y":2295.31,"top":2128.13,"bottom":2462.5,"safeRadius":95.53},{"x":1412.5,"y":2310.94,"top":2159.38,"bottom":2462.5,"safeRadius":103.89},{"x":1425,"y":2326.56,"top":2184.38,"bottom":2468.75,"safeRadius":112.25},{"x":1437.5,"y":2334.38,"top":2196.88,"bottom":2471.88,"safeRadius":112.5},{"x":1450,"y":2342.19,"top":2203.13,"bottom":2481.25,"safeRadius":109.14},{"x":1462.5,"y":2343.75,"top":2203.13,"bottom":2484.38,"safeRadius":113.28},{"x":1475,"y":2345.31,"top":2200,"bottom":2490.63,"safeRadius":114.93},{"x":1487.5,"y":2346.88,"top":2200,"bottom":2493.75,"safeRadius":116.67},{"x":1500,"y":2345.31,"top":2196.88,"bottom":2493.75,"safeRadius":109.6},{"x":1512.5,"y":2340.63,"top":2190.63,"bottom":2490.63,"safeRadius":107.53},{"x":1525,"y":2334.38,"top":2184.38,"bottom":2484.38,"safeRadius":107.53},{"x":1537.5,"y":2328.13,"top":2178.13,"bottom":2478.13,"safeRadius":107.96},{"x":1550,"y":2315.63,"top":2159.38,"bottom":2471.88,"safeRadius":113.82},{"x":1562.5,"y":2306.25,"top":2146.88,"bottom":2465.63,"safeRadius":111.14},{"x":1575,"y":2295.31,"top":2134.38,"bottom":2456.25,"safeRadius":107.78},{"x":1587.5,"y":2287.5,"top":2128.13,"bottom":2446.88,"safeRadius":104.42},{"x":1600,"y":2279.69,"top":2125,"bottom":2434.38,"safeRadius":105.03},{"x":1612.5,"y":2271.88,"top":2115.63,"bottom":2428.13,"safeRadius":102.53},{"x":1625,"y":2262.5,"top":2103.13,"bottom":2421.88,"safeRadius":101.49},{"x":1637.5,"y":2259.38,"top":2096.88,"bottom":2421.88,"safeRadius":107.53},{"x":1650,"y":2256.25,"top":2093.75,"bottom":2418.75,"safeRadius":114.6},{"x":1662.5,"y":2256.25,"top":2093.75,"bottom":2418.75,"safeRadius":122.71},{"x":1675,"y":2257.81,"top":2096.88,"bottom":2418.75,"safeRadius":113.14},{"x":1687.5,"y":2257.81,"top":2100,"bottom":2415.63,"safeRadius":105.03},{"x":1700,"y":2257.81,"top":2103.13,"bottom":2412.5,"safeRadius":97.96},{"x":1712.5,"y":2254.69,"top":2103.13,"bottom":2406.25,"safeRadius":91.92},{"x":1725,"y":2251.56,"top":2100,"bottom":2403.13,"safeRadius":87.35},{"x":1737.5,"y":2246.88,"top":2096.88,"bottom":2396.88,"safeRadius":84.85},{"x":1750,"y":2235.94,"top":2084.38,"bottom":2387.5,"safeRadius":83.82},{"x":1762.5,"y":2218.75,"top":2068.75,"bottom":2368.75,"safeRadius":88.39},{"x":1775,"y":2203.13,"top":2053.13,"bottom":2353.13,"safeRadius":96.32},{"x":1787.5,"y":2189.06,"top":2040.63,"bottom":2337.5,"safeRadius":96.14},{"x":1800,"y":2179.69,"top":2034.38,"bottom":2325,"safeRadius":92.78},{"x":1812.5,"y":2173.44,"top":2031.25,"bottom":2315.63,"safeRadius":91.92},{"x":1825,"y":2165.63,"top":2028.13,"bottom":2303.13,"safeRadius":90.89},{"x":1837.5,"y":2162.5,"top":2031.25,"bottom":2293.75,"safeRadius":97.96},{"x":1850,"y":2160.94,"top":2034.38,"bottom":2287.5,"safeRadius":105},{"x":1862.5,"y":2159.38,"top":2031.25,"bottom":2287.5,"safeRadius":106.04},{"x":1875,"y":2156.25,"top":2028.13,"bottom":2284.38,"safeRadius":106.04},{"x":1887.5,"y":2151.56,"top":2021.88,"bottom":2281.25,"safeRadius":107.5},{"x":1900,"y":2146.88,"top":2012.5,"bottom":2281.25,"safeRadius":106.82},{"x":1912.5,"y":2139.06,"top":2000,"bottom":2278.13,"safeRadius":105.96},{"x":1925,"y":2131.25,"top":1987.5,"bottom":2275,"safeRadius":102.6},{"x":1937.5,"y":2125,"top":1978.13,"bottom":2271.88,"safeRadius":101.75},{"x":1950,"y":2120.31,"top":1975,"bottom":2265.63,"safeRadius":103.39},{"x":1962.5,"y":2115.63,"top":1971.88,"bottom":2259.38,"safeRadius":102.53},{"x":1975,"y":2110.94,"top":1965.63,"bottom":2256.25,"safeRadius":105.03},{"x":1987.5,"y":2106.25,"top":1959.38,"bottom":2253.13,"safeRadius":106.07},{"x":2000,"y":2103.13,"top":1953.13,"bottom":2253.13,"safeRadius":112.1},{"x":2012.5,"y":2101.56,"top":1946.88,"bottom":2256.25,"safeRadius":120.21},{"x":2025,"y":2103.13,"top":1943.75,"bottom":2262.5,"safeRadius":126.24},{"x":2037.5,"y":2107.81,"top":1943.75,"bottom":2271.88,"safeRadius":129.32},{"x":2050,"y":2115.63,"top":1943.75,"bottom":2287.5,"safeRadius":128.46},{"x":2062.5,"y":2125,"top":1943.75,"bottom":2306.25,"safeRadius":125.1},{"x":2075,"y":2135.94,"top":1943.75,"bottom":2328.13,"safeRadius":119.25},{"x":2087.5,"y":2143.75,"top":1943.75,"bottom":2343.75,"safeRadius":118.39},{"x":2100,"y":2151.56,"top":1946.88,"bottom":2356.25,"safeRadius":115.03},{"x":2112.5,"y":2151.56,"top":1946.88,"bottom":2356.25,"safeRadius":119.17},{"x":2125,"y":2156.25,"top":1953.13,"bottom":2359.38,"safeRadius":122.1},{"x":2137.5,"y":2159.38,"top":1956.25,"bottom":2362.5,"safeRadius":123.74},{"x":2150,"y":2160.94,"top":1959.38,"bottom":2362.5,"safeRadius":129.78},{"x":2162.5,"y":2162.5,"top":1959.38,"bottom":2365.63,"safeRadius":136.85},{"x":2175,"y":2167.19,"top":1962.5,"bottom":2371.88,"safeRadius":141.42},{"x":2187.5,"y":2173.44,"top":1962.5,"bottom":2384.38,"safeRadius":136.32},{"x":2200,"y":2189.06,"top":1965.63,"bottom":2412.5,"safeRadius":131.49},{"x":2212.5,"y":2198.44,"top":1965.63,"bottom":2431.25,"safeRadius":124.6},{"x":2225,"y":2206.25,"top":1971.88,"bottom":2440.63,"safeRadius":116.67},{"x":2237.5,"y":2215.63,"top":1987.5,"bottom":2443.75,"safeRadius":112.1},{"x":2250,"y":2223.44,"top":1996.88,"bottom":2450,"safeRadius":108.57},{"x":2262.5,"y":2232.81,"top":2012.5,"bottom":2453.13,"safeRadius":108.57},{"x":2275,"y":2243.75,"top":2025,"bottom":2462.5,"safeRadius":111.92},{"x":2287.5,"y":2256.25,"top":2037.5,"bottom":2475,"safeRadius":117.78},{"x":2300,"y":2265.63,"top":2046.88,"bottom":2484.38,"safeRadius":121.14},{"x":2312.5,"y":2276.56,"top":2062.5,"bottom":2490.63,"safeRadius":127},{"x":2325,"y":2298.44,"top":2103.13,"bottom":2493.75,"safeRadius":137.89},{"x":2337.5,"y":2310.94,"top":2125,"bottom":2496.88,"safeRadius":140.39},{"x":2350,"y":2318.75,"top":2137.5,"bottom":2500,"safeRadius":140.21},{"x":2362.5,"y":2325,"top":2143.75,"bottom":2506.25,"safeRadius":139.35},{"x":2375,"y":2329.69,"top":2143.75,"bottom":2515.63,"safeRadius":139.35},{"x":2387.5,"y":2340.63,"top":2146.88,"bottom":2534.38,"safeRadius":137.89},{"x":2400,"y":2348.44,"top":2153.13,"bottom":2543.75,"safeRadius":137.89},{"x":2412.5,"y":2353.13,"top":2162.5,"bottom":2543.75,"safeRadius":140.71},{"x":2425,"y":2356.25,"top":2171.88,"bottom":2540.63,"safeRadius":142.35},{"x":2437.5,"y":2356.25,"top":2175,"bottom":2537.5,"safeRadius":140.21},{"x":2450,"y":2357.81,"top":2178.13,"bottom":2537.5,"safeRadius":131.24},{"x":2462.5,"y":2357.81,"top":2175,"bottom":2540.63,"safeRadius":121.67},{"x":2475,"y":2362.5,"top":2175,"bottom":2550,"safeRadius":114.6},{"x":2487.5,"y":2367.19,"top":2171.88,"bottom":2562.5,"safeRadius":109.6},{"x":2500,"y":2382.81,"top":2175,"bottom":2590.63,"safeRadius":114.6},{"x":2512.5,"y":2389.06,"top":2178.13,"bottom":2600,"safeRadius":115.46},{"x":2525,"y":2395.31,"top":2190.63,"bottom":2600,"safeRadius":111.07},{"x":2537.5,"y":2398.44,"top":2200,"bottom":2596.88,"safeRadius":102.35},{"x":2550,"y":2404.69,"top":2212.5,"bottom":2596.88,"safeRadius":94.42},{"x":2562.5,"y":2421.88,"top":2243.75,"bottom":2600,"safeRadius":94.42},{"x":2575,"y":2435.94,"top":2268.75,"bottom":2603.13,"safeRadius":98.39},{"x":2587.5,"y":2445.31,"top":2281.25,"bottom":2609.38,"safeRadius":101.49},{"x":2600,"y":2457.81,"top":2287.5,"bottom":2628.13,"safeRadius":107.35},{"x":2612.5,"y":2467.19,"top":2293.75,"bottom":2640.63,"safeRadius":110.71},{"x":2625,"y":2476.56,"top":2309.38,"bottom":2643.75,"safeRadius":114.07},{"x":2637.5,"y":2490.63,"top":2337.5,"bottom":2643.75,"safeRadius":115.28},{"x":2650,"y":2496.88,"top":2350,"bottom":2643.75,"safeRadius":114.42},{"x":2662.5,"y":2500,"top":2353.13,"bottom":2646.88,"safeRadius":116.07},{"x":2675,"y":2504.69,"top":2359.38,"bottom":2650,"safeRadius":115.64},{"x":2687.5,"y":2506.25,"top":2362.5,"bottom":2650,"safeRadius":117.5},{"x":2700,"y":2507.81,"top":2365.63,"bottom":2650,"safeRadius":117.5},{"x":2712.5,"y":2507.81,"top":2365.63,"bottom":2650,"safeRadius":117.5},{"x":2725,"y":2506.25,"top":2362.5,"bottom":2650,"safeRadius":119.57},{"x":2737.5,"y":2503.13,"top":2356.25,"bottom":2650,"safeRadius":116.75},{"x":2750,"y":2500,"top":2350,"bottom":2650,"safeRadius":110.1},{"x":2762.5,"y":2500,"top":2350,"bottom":2650,"safeRadius":105.96},{"x":2775,"y":2507.81,"top":2359.38,"bottom":2656.25,"safeRadius":109.32},{"x":2787.5,"y":2518.75,"top":2378.13,"bottom":2659.38,"safeRadius":112.68},{"x":2800,"y":2523.44,"top":2387.5,"bottom":2659.38,"safeRadius":112.5},{"x":2812.5,"y":2528.13,"top":2390.63,"bottom":2665.63,"safeRadius":107.78},{"x":2825,"y":2528.13,"top":2390.63,"bottom":2665.63,"safeRadius":103.64},{"x":2837.5,"y":2526.56,"top":2387.5,"bottom":2665.63,"safeRadius":99.5},{"x":2850,"y":2518.75,"top":2381.25,"bottom":2656.25,"safeRadius":102.86},{"x":2862.5,"y":2512.5,"top":2378.13,"bottom":2646.88,"safeRadius":103.71},{"x":2875,"y":2503.13,"top":2371.88,"bottom":2634.38,"safeRadius":107.07},{"x":2887.5,"y":2493.75,"top":2359.38,"bottom":2628.13,"safeRadius":103.71},{"x":2900,"y":2481.25,"top":2340.63,"bottom":2621.88,"safeRadius":97.86},{"x":2912.5,"y":2471.88,"top":2325,"bottom":2618.75,"safeRadius":94.5},{"x":2925,"y":2467.19,"top":2315.63,"bottom":2618.75,"safeRadius":96.14},{"x":2937.5,"y":2467.19,"top":2312.5,"bottom":2621.88,"safeRadius":100.28},{"x":2950,"y":2468.75,"top":2312.5,"bottom":2625,"safeRadius":104.42},{"x":2962.5,"y":2468.75,"top":2315.63,"bottom":2621.88,"safeRadius":108.57},{"x":2975,"y":2464.06,"top":2315.63,"bottom":2612.5,"safeRadius":110.96},{"x":2987.5,"y":2456.25,"top":2312.5,"bottom":2600,"safeRadius":114.32},{"x":3000,"y":2448.44,"top":2306.25,"bottom":2590.63,"safeRadius":115.18},{"x":3012.5,"y":2442.19,"top":2300,"bottom":2584.38,"safeRadius":116.04},{"x":3025,"y":2434.38,"top":2287.5,"bottom":2581.25,"safeRadius":112.86},{"x":3037.5,"y":2431.25,"top":2284.38,"bottom":2578.13,"safeRadius":114.5},{"x":3050,"y":2429.69,"top":2281.25,"bottom":2578.13,"safeRadius":118.64},{"x":3062.5,"y":2428.13,"top":2278.13,"bottom":2578.13,"safeRadius":120.28},{"x":3075,"y":2425,"top":2271.88,"bottom":2578.13,"safeRadius":116.67},{"x":3087.5,"y":2421.88,"top":2265.63,"bottom":2578.13,"safeRadius":114.6},{"x":3100,"y":2410.94,"top":2246.88,"bottom":2575,"safeRadius":115.64},{"x":3112.5,"y":2404.69,"top":2237.5,"bottom":2571.88,"safeRadius":113.14},{"x":3125,"y":2396.88,"top":2231.25,"bottom":2562.5,"safeRadius":113.14},{"x":3137.5,"y":2389.06,"top":2225,"bottom":2553.13,"safeRadius":112.1},{"x":3150,"y":2378.13,"top":2212.5,"bottom":2543.75,"safeRadius":111.49},{"x":3162.5,"y":2364.06,"top":2193.75,"bottom":2534.38,"safeRadius":107.53},{"x":3175,"y":2346.88,"top":2168.75,"bottom":2525,"safeRadius":101.49},{"x":3187.5,"y":2331.25,"top":2143.75,"bottom":2518.75,"safeRadius":101.49},{"x":3200,"y":2318.75,"top":2128.13,"bottom":2509.38,"safeRadius":97.96},{"x":3212.5,"y":2310.94,"top":2121.88,"bottom":2500,"safeRadius":97.96},{"x":3225,"y":2304.69,"top":2115.63,"bottom":2493.75,"safeRadius":97.96},{"x":3237.5,"y":2296.88,"top":2109.38,"bottom":2484.38,"safeRadius":100.46},{"x":3250,"y":2289.06,"top":2096.88,"bottom":2481.25,"safeRadius":106.07},{"x":3262.5,"y":2275,"top":2071.88,"bottom":2478.13,"safeRadius":108.99},{"x":3275,"y":2264.06,"top":2050,"bottom":2478.13,"safeRadius":114.6},{"x":3287.5,"y":2251.56,"top":2028.13,"bottom":2475,"safeRadius":120.21},{"x":3300,"y":2248.44,"top":2025,"bottom":2471.88,"safeRadius":128.74},{"x":3312.5,"y":2245.31,"top":2021.88,"bottom":2468.75,"safeRadius":134.35},{"x":3325,"y":2242.19,"top":2021.88,"bottom":2462.5,"safeRadius":135.46},{"x":3337.5,"y":2235.94,"top":2018.75,"bottom":2453.13,"safeRadius":136.32},{"x":3350,"y":2228.13,"top":2015.63,"bottom":2440.63,"safeRadius":134.35},{"x":3362.5,"y":2215.63,"top":2012.5,"bottom":2418.75,"safeRadius":133.31},{"x":3375,"y":2203.13,"top":2006.25,"bottom":2400,"safeRadius":137.28},{"x":3387.5,"y":2193.75,"top":2000,"bottom":2387.5,"safeRadius":133.64},{"x":3400,"y":2184.38,"top":1990.63,"bottom":2378.13,"safeRadius":126.75},{"x":3412.5,"y":2176.56,"top":1981.25,"bottom":2371.88,"safeRadius":118.82},{"x":3425,"y":2171.88,"top":1971.88,"bottom":2371.88,"safeRadius":110.89},{"x":3437.5,"y":2167.19,"top":1962.5,"bottom":2371.88,"safeRadius":101.92},{"x":3450,"y":2167.19,"top":1959.38,"bottom":2375,"safeRadius":91.92},{"x":3462.5,"y":2165.63,"top":1953.13,"bottom":2378.13,"safeRadius":87.35},{"x":3475,"y":2162.5,"top":1946.88,"bottom":2378.13,"safeRadius":83.82},{"x":3487.5,"y":2151.56,"top":1931.25,"bottom":2371.88,"safeRadius":85.71},{"x":3500,"y":2129.69,"top":1909.38,"bottom":2350,"safeRadius":97.96},{"x":3512.5,"y":2103.13,"top":1900,"bottom":2306.25,"safeRadius":98.99},{"x":3525,"y":2075,"top":1893.75,"bottom":2256.25,"safeRadius":106.07},{"x":3537.5,"y":2064.06,"top":1890.63,"bottom":2237.5,"safeRadius":108.99},{"x":3550,"y":2059.38,"top":1887.5,"bottom":2231.25,"safeRadius":109.85},{"x":3562.5,"y":2056.25,"top":1887.5,"bottom":2225,"safeRadius":108.21},{"x":3575,"y":2048.44,"top":1878.13,"bottom":2218.75,"safeRadius":109.07},{"x":3587.5,"y":2039.06,"top":1875,"bottom":2203.13,"safeRadius":109.6},{"x":3600,"y":2029.69,"top":1875,"bottom":2184.38,"safeRadius":104.25},{"x":3612.5,"y":2025,"top":1881.25,"bottom":2168.75,"safeRadius":95.1},{"x":3625,"y":2029.69,"top":1896.88,"bottom":2162.5,"safeRadius":95.96},{"x":3637.5,"y":2032.81,"top":1909.38,"bottom":2156.25,"safeRadius":94.32},{"x":3650,"y":2037.5,"top":1921.88,"bottom":2153.13,"safeRadius":90.53},{"x":3662.5,"y":2040.63,"top":1931.25,"bottom":2150,"safeRadius":83.89},{"x":3675,"y":2037.5,"top":1934.38,"bottom":2140.63,"safeRadius":82.25},{"x":3687.5,"y":2031.25,"top":1931.25,"bottom":2131.25,"safeRadius":77.78},{"x":3700,"y":2026.56,"top":1928.13,"bottom":2125,"safeRadius":70.71},{"x":3712.5,"y":2025,"top":1928.13,"bottom":2121.88,"safeRadius":62.6},{"x":3725,"y":2031.25,"top":1940.63,"bottom":2121.88,"safeRadius":63.03},{"x":3737.5,"y":2039.06,"top":1950,"bottom":2128.13,"safeRadius":66.39},{"x":3750,"y":2046.88,"top":1962.5,"bottom":2131.25,"safeRadius":67.25},{"x":3762.5,"y":2056.25,"top":1971.88,"bottom":2140.63,"safeRadius":68.28},{"x":3775,"y":2062.5,"top":1975,"bottom":2150,"safeRadius":67.43},{"x":3787.5,"y":2070.31,"top":1978.13,"bottom":2162.5,"safeRadius":64.07},{"x":3800,"y":2082.81,"top":1981.25,"bottom":2184.38,"safeRadius":59.07},{"x":3812.5,"y":2089.06,"top":1978.13,"bottom":2200,"safeRadius":60.1},{"x":3825,"y":2092.19,"top":1975,"bottom":2209.38,"safeRadius":63.64},{"x":3837.5,"y":2096.88,"top":1971.88,"bottom":2221.88,"safeRadius":69.68},{"x":3850,"y":2100,"top":1965.63,"bottom":2234.38,"safeRadius":74.25},{"x":3862.5,"y":2100,"top":1959.38,"bottom":2240.63,"safeRadius":83.82},{"x":3875,"y":2103.13,"top":1959.38,"bottom":2246.88,"safeRadius":90.89},{"x":3887.5,"y":2104.69,"top":1956.25,"bottom":2253.13,"safeRadius":97.96},{"x":3900,"y":2109.38,"top":1956.25,"bottom":2262.5,"safeRadius":97.96},{"x":3912.5,"y":2114.06,"top":1962.5,"bottom":2265.63,"safeRadius":95.46},{"x":3925,"y":2121.88,"top":1971.88,"bottom":2271.88,"safeRadius":94.42},{"x":3937.5,"y":2129.69,"top":1984.38,"bottom":2275,"safeRadius":96.92},{"x":3950,"y":2140.63,"top":2000,"bottom":2281.25,"safeRadius":95.46},{"x":3962.5,"y":2148.44,"top":2009.38,"bottom":2287.5,"safeRadius":94.42},{"x":3975,"y":2156.25,"top":2021.88,"bottom":2290.63,"safeRadius":88.39},{"x":3987.5,"y":2159.38,"top":2028.13,"bottom":2290.63,"safeRadius":84.85},{"x":4000,"y":2165.63,"top":2040.63,"bottom":2290.63,"safeRadius":85.28},{"x":4012.5,"y":2168.75,"top":2046.88,"bottom":2290.63,"safeRadius":83.64},{"x":4025,"y":2173.44,"top":2053.13,"bottom":2293.75,"safeRadius":84.5},{"x":4037.5,"y":2182.81,"top":2065.63,"bottom":2300,"safeRadius":87.86},{"x":4050,"y":2193.75,"top":2081.25,"bottom":2306.25,"safeRadius":91.21},{"x":4062.5,"y":2203.13,"top":2090.63,"bottom":2315.63,"safeRadius":88.89},{"x":4075,"y":2207.81,"top":2093.75,"bottom":2321.88,"safeRadius":88.03},{"x":4087.5,"y":2210.94,"top":2093.75,"bottom":2328.13,"safeRadius":89.68},{"x":4100,"y":2218.75,"top":2093.75,"bottom":2343.75,"safeRadius":88.82},{"x":4112.5,"y":2228.13,"top":2087.5,"bottom":2368.75,"safeRadius":86.32},{"x":4125,"y":2232.81,"top":2087.5,"bottom":2378.13,"safeRadius":87.35},{"x":4137.5,"y":2235.94,"top":2087.5,"bottom":2384.38,"safeRadius":90.71},{"x":4150,"y":2237.5,"top":2087.5,"bottom":2387.5,"safeRadius":94.85},{"x":4162.5,"y":2242.19,"top":2090.63,"bottom":2393.75,"safeRadius":95.46},{"x":4175,"y":2250,"top":2096.88,"bottom":2403.13,"safeRadius":97.96},{"x":4187.5,"y":2268.75,"top":2106.25,"bottom":2431.25,"safeRadius":95.46},{"x":4200,"y":2282.81,"top":2118.75,"bottom":2446.88,"safeRadius":99.85},{"x":4212.5,"y":2289.06,"top":2128.13,"bottom":2450,"safeRadius":101.14},{"x":4225,"y":2292.19,"top":2134.38,"bottom":2450,"safeRadius":102.78},{"x":4237.5,"y":2293.75,"top":2137.5,"bottom":2450,"safeRadius":106.92},{"x":4250,"y":2292.19,"top":2137.5,"bottom":2446.88,"safeRadius":111.07},{"x":4262.5,"y":2289.06,"top":2134.38,"bottom":2443.75,"safeRadius":119.17},{"x":4275,"y":2287.5,"top":2131.25,"bottom":2443.75,"safeRadius":126.24},{"x":4287.5,"y":2290.63,"top":2134.38,"bottom":2446.88,"safeRadius":127.5},{"x":4300,"y":2287.5,"top":2131.25,"bottom":2443.75,"safeRadius":128.54},{"x":4312.5,"y":2282.81,"top":2125,"bottom":2440.63,"safeRadius":128.54},{"x":4325,"y":2275,"top":2112.5,"bottom":2437.5,"safeRadius":126.82},{"x":4337.5,"y":2270.31,"top":2106.25,"bottom":2434.38,"safeRadius":128.46},{"x":4350,"y":2267.19,"top":2100,"bottom":2434.38,"safeRadius":130.1},{"x":4362.5,"y":2265.63,"top":2093.75,"bottom":2437.5,"safeRadius":131.75},{"x":4375,"y":2264.06,"top":2087.5,"bottom":2440.63,"safeRadius":135.89},{"x":4387.5,"y":2264.06,"top":2084.38,"bottom":2443.75,"safeRadius":136.24},{"x":4400,"y":2262.5,"top":2078.13,"bottom":2446.88,"safeRadius":134.6},{"x":4412.5,"y":2260.94,"top":2075,"bottom":2446.88,"safeRadius":130.46},{"x":4425,"y":2256.25,"top":2065.63,"bottom":2446.88,"safeRadius":131.32},{"x":4437.5,"y":2245.31,"top":2046.88,"bottom":2443.75,"safeRadius":134.68},{"x":4450,"y":2226.56,"top":2021.88,"bottom":2431.25,"safeRadius":137.89},{"x":4462.5,"y":2206.25,"top":2000,"bottom":2412.5,"safeRadius":125.1},{"x":4475,"y":2196.88,"top":1993.75,"bottom":2400,"safeRadius":121.75},{"x":4487.5,"y":2189.06,"top":1987.5,"bottom":2390.63,"safeRadius":120.89},{"x":4500,"y":2181.25,"top":1978.13,"bottom":2384.38,"safeRadius":117.53},{"x":4512.5,"y":2171.88,"top":1959.38,"bottom":2384.38,"safeRadius":114.6},{"x":4525,"y":2156.25,"top":1931.25,"bottom":2381.25,"safeRadius":112.1},{"x":4537.5,"y":2148.44,"top":1918.75,"bottom":2378.13,"safeRadius":118.14},{"x":4550,"y":2140.63,"top":1906.25,"bottom":2375,"safeRadius":123.14},{"x":4562.5,"y":2137.5,"top":1903.13,"bottom":2371.88,"safeRadius":132.1},{"x":4575,"y":2132.81,"top":1900,"bottom":2365.63,"safeRadius":139.35},{"x":4587.5,"y":2123.44,"top":1890.63,"bottom":2356.25,"safeRadius":133.82},{"x":4600,"y":2109.38,"top":1871.88,"bottom":2346.88,"safeRadius":128.99},{"x":4612.5,"y":2098.44,"top":1859.38,"bottom":2337.5,"safeRadius":122.1},{"x":4625,"y":2085.94,"top":1850,"bottom":2321.88,"safeRadius":116.67},{"x":4637.5,"y":2076.56,"top":1843.75,"bottom":2309.38,"safeRadius":112.1},{"x":4650,"y":2067.19,"top":1840.63,"bottom":2293.75,"safeRadius":109.6},{"x":4662.5,"y":2062.5,"top":1837.5,"bottom":2287.5,"safeRadius":107.53},{"x":4675,"y":2060.94,"top":1837.5,"bottom":2284.38,"safeRadius":102.53},{"x":4687.5,"y":2060.94,"top":1840.63,"bottom":2281.25,"safeRadius":98.39},{"x":4700,"y":2056.25,"top":1843.75,"bottom":2268.75,"safeRadius":99.25},{"x":4712.5,"y":2045.31,"top":1846.88,"bottom":2243.75,"safeRadius":102.6},{"x":4725,"y":2018.75,"top":1846.88,"bottom":2190.63,"safeRadius":120.96},{"x":4737.5,"y":2007.81,"top":1846.88,"bottom":2168.75,"safeRadius":124.32},{"x":4750,"y":1998.44,"top":1840.63,"bottom":2156.25,"safeRadius":127.68},{"x":4762.5,"y":1992.19,"top":1834.38,"bottom":2150,"safeRadius":128.54},{"x":4775,"y":1984.38,"top":1821.88,"bottom":2146.88,"safeRadius":125.96},{"x":4787.5,"y":1981.25,"top":1815.63,"bottom":2146.88,"safeRadius":127.6},{"x":4796.88,"y":1976.56,"top":1806.25,"bottom":2146.88,"safeRadius":128.21}],"length":5728.5,"minConservativeRadius":59.1,"verticalSpan":650}],"entryApron":{"x":-600,"width":600},"exitApron":{"x":4800,"width":600},"camera":{"referenceShortSide":900,"smoothTimeSeconds":0.55,"verticalDeadZone":0.14,"lookAheadX":180,"maxSpeedY":280,"lockWorldAxes":true},"collision":{"file":"collision/p2_collision.png","thresholdAlpha":96,"note":"white=solid, black=water. Route safeRadius is conservative chamfer estimate, not final physics."},"dust":[{"x":150,"y":2127.38},{"x":425,"y":1910.13},{"x":700,"y":1983.63},{"x":975,"y":1866.38},{"x":1250,"y":2402.38},{"x":1525,"y":2216.38},{"x":1800,"y":2293},{"x":2075,"y":1975.75},{"x":2350,"y":2468},{"x":2625,"y":2341.38},{"x":2900,"y":2589.88},{"x":3175,"y":2200.75},{"x":3450,"y":2343},{"x":3725,"y":1972.63},{"x":4000,"y":2258.63},{"x":4275,"y":2163.25},{"x":4550,"y":2343}]};
   var P2_IMAGE_FILES = {
-  "base": "assets/images/p2_base.webp",
-  "far": "assets/images/p2_channels_far.webp",
-  "reef": "assets/images/p2_channels_reef.webp",
-  "front": "assets/images/p2_overhang.webp"
-};
+    base:'assets/images/p2_veil_base.webp', far:'assets/images/p2_veil_far.webp',
+    arches:'assets/images/p2_veil_arches.webp', reef:'assets/images/p2_veil_rock.webp',
+    front:'assets/images/p2_veil_foreground.webp'
+  };
 
   resetPhase2();resetPhase3();resetPhase4();
   resize();
