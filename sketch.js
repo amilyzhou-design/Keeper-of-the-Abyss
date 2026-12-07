@@ -118,7 +118,7 @@
   }
 
   function resize() {
-    if (scene === SCENE.HERD || scene === SCENE.BLOOM || scene===SCENE.ASCEND) { resizePhase2(); return; }
+    if (scene >= SCENE.AWAKEN) { resizePhase2(); return; }
     dpr = window.devicePixelRatio || 1;
     W = window.innerWidth;
     H = window.innerHeight;
@@ -154,8 +154,11 @@
       var scale = Math.min(W, H) / Math.min(oldW, oldH);
       function remap(p, velocity) {
         if (!p || p.x == null) return;
-        p.x = W / 2 + (p.x - oldW / 2) * scale;
-        p.y = H * .47 + (p.y - oldH * .47) * scale;
+        if(scene===SCENE.AWAKEN){p.x*=W/oldW;p.y*=H/oldH;}
+        else{
+          p.x = W / 2 + (p.x - oldW / 2) * scale;
+          p.y = H * .47 + (p.y - oldH * .47) * scale;
+        }
         if (velocity) { p.vx *= scale; p.vy *= scale; }
       }
       spirits.forEach(function (s) { remap(s, true); });
@@ -165,7 +168,7 @@
       hand.cursor.px = hand.cursor.x; hand.cursor.py = hand.cursor.y; hand.cursor.speed = 0;
       if(scene===SCENE.ASCEND)spirits.forEach(projectAscensionSpirit);
       else if (scene === SCENE.BLOOM) spirits.forEach(projectBloomSpirit);
-      else { projectP2Encounter(); spirits.forEach(projectHerdSpirit); }
+      else if(scene===SCENE.HERD){projectP2Encounter();spirits.forEach(projectHerdSpirit);}
       P2.frameShift.x = 0; P2.frameShift.y = 0;
       particles.forEach(function (p) { p.x *= W / oldW; p.y *= H / oldH; });
       if (savedTrail) {
@@ -261,11 +264,11 @@
     if (ember.x == null) { var h = emberHome(); ember.x = h.x; ember.y = h.y; }
     var hm = emberHome();
     var tx = hm.x, ty = hm.y;
-    var herding = scene === SCENE.AWAKEN || scene === SCENE.HERD;
-    if (herding && hand.present) { tx = hand.cursor.x; ty = hand.cursor.y; }
-    if (scene === SCENE.HERD) {
-      tx = clamp(tx, W * .18, W * .86);
-      ty = clamp(ty, H * .14, H * .80);
+    if(scene===SCENE.AWAKEN){
+      var position=hand.present?hand.cursor:P1.pointer?
+        {x:P1.pointer.x*W,y:P1.pointer.y*H}:ember;
+      tx=clamp(position.x,W*.08,W*.94);
+      ty=clamp(position.y,H*.14,H*.80);
     }
     var kf = Math.min(dt * 4.5, 1);
     var mvx = (tx - ember.x) * kf, mvy = (ty - ember.y) * kf;
@@ -545,151 +548,70 @@
   /* ============================================
      阶段一 · 节拍状态机（beat 1-3，方案 3.1）
      ============================================ */
-  var P1 = {
-    beat: 0,              // 0 未开始 / 1 第一只光灵 / 2 星散苏醒 / 3 首次共鸣 / 4 完成
-    beatClock: 0,
-    orbitRot: 0,          // 群体环流的全局转角
-    speedBoost: 0,        // 共鸣环流时的群体速度加成
-    gatherHold: 0,        // 张手保持时长（驱动唤醒）
-    wakeTimer: 0,         // 唤醒间隔计时
-    scatterCd: 0,         // 握拳退散冷却
-    icon: null            // 角落极简图标："gather" | "disperse" | null
-  };
-  var resonanceFlash = 0; // 首次共鸣的全屏冷白闪光包络
-  var BEAT2_TARGET = 20;  // 阶段一推进条件：群体 20 只
-  var P1_TIMING = {
-    soloOrbitTurns: 1.0, // 第一只环游一圈后，同伴加入；它仍继续完成两圈
-    gatherHold: 0.45,    // 张手保持多久开始唤醒（秒）
-    wakeInterval: 0.38,  // 后续光灵逐只出现的间隔（秒）
-    resonancePause: 0.65,// 共鸣闪光后的停顿（秒）
-    groupOrbitSeconds: 2.6 // 最后群体环流一圈的时长（秒）
-  };
+  var P1={};
+  var resonanceFlash=0;
+  var P1_SITES=[
+    {x:.43,y:.54,count:5}, {x:.57,y:.32,count:6}, {x:.75,y:.49,count:8}
+  ];
+  var P1_TOTAL=1+P1_SITES.reduce(function(total,site){return total+site.count;},0);
+  var P1_EXIT={x:.87,y:.49};
 
-  function newHeroState(name) {
-    return {
-      name: name,
-      cycleT: 0,                       // approach 的冲—停循环计时
-      dart: rand(0.35, 0.5),           // 每段冲刺时长
-      pause: rand(0.35, 0.6),          // 每段停留观察时长
-      lastAng: null,                   // orbit 角度累积用
-      orbited: 0,                      // 已环游角度（受惊不清零，失败软处理）
-      t: 0,                            // stay / startle 状态计时
-      frightCd: 1.2,                   // 受惊冷却（登场保护期）
-      doneNotified: false
-    };
+  function resetPhase1() {
+    P1={beat:0,beatClock:0,orbitRot:0,sites:[],siteIndex:0,exitReveal:0,pointer:null,scatterCd:0};
   }
+  function phase1Target() { return emberPos(); }
+  function phase1HasInput() { return hand.present||P1.pointer!==null; }
 
-  function changeHero(s, name) {
-    var old = s.heroState;
-    var fresh = newHeroState(name);
-    fresh.orbited = old.orbited;
-    fresh.doneNotified = old.doneNotified;
-    fresh.frightCd = name === "startle" ? 2.5 : Math.max(old.frightCd, 0.8);
-    s.heroState = fresh;
-  }
-
-  // 阶段一的牵引目标 = 火种本身：火种跟手走、无手归中心（无摄像头也能完整体验）
-  function phase1Target() {
-    var e = emberPos();
-    return { x: e.x, y: e.y, speed: ember.speed };
-  }
-
-  /* ---------- 节拍 1：第一只光灵（脚本化主角） ---------- */
-  function updateHeroSpirit(s, dt, nowS, tp) {
-    var st = s.heroState;
-    var orbitR = Math.min(W, H) * 0.16;
-    var dx = tp.x - s.x, dy = tp.y - s.y;
-    var dist = Math.hypot(dx, dy) || 1;
-
-    if (st.name === "approach") {
-      // 试探着游来：冲一小段 → 停下观察 → 再冲，像怕生的小鱼
-      st.cycleT += dt;
-      if (dist < orbitR * 1.35) changeHero(s, "orbit");
-      else if (st.cycleT % (st.dart + st.pause) < st.dart) {
-        var sp = clamp(dist * 1.1, 60, 185);
-        s.vx = lerp(s.vx, dx / dist * sp, dt * 5);
-        s.vy = lerp(s.vy, dy / dist * sp, dt * 5);
-      } else {
-        s.vx = lerp(s.vx, 0, dt * 4);
-        s.vy = lerp(s.vy, 0, dt * 4);
-      }
-    } else if (st.name === "orbit") {
-      // 绕光晕环游：切向速度 + 径向回拉，累积满两圈后驻留
-      var ang = Math.atan2(s.y - tp.y, s.x - tp.x);
-      if (st.lastAng === null) st.lastAng = ang;
-      var dA = normAngle(ang - st.lastAng);
-      st.lastAng = ang;
-      st.orbited += Math.abs(dA);
-      var tang = ang + Math.PI / 2;
-      var spO = clamp(orbitR * 1.5, 75, 135);
-      var homeX = tp.x + Math.cos(ang) * orbitR;
-      var homeY = tp.y + Math.sin(ang) * orbitR;
-      s.vx = lerp(s.vx, Math.cos(tang) * spO + (homeX - s.x) * 1.8, dt * 3.5);
-      s.vy = lerp(s.vy, Math.sin(tang) * spO + (homeY - s.y) * 1.8, dt * 3.5);
-      // 同伴提前加入，第一只继续环游；保留完整动作而减少独自等待。
-      if (P1.beat === 1 && !st.doneNotified && st.orbited >= Math.PI * 2 * P1_TIMING.soloOrbitTurns) {
-        st.doneNotified = true;
-        startBeat2();
-      }
-      if (st.orbited >= Math.PI * 4) changeHero(s, "stay");
-    } else if (st.name === "stay") {
-      // 安心停留：光晕近旁的 8 字漂浮
-      st.t += dt;
-      var hx = tp.x - orbitR * 0.45 + Math.sin(st.t * 0.9) * orbitR * 0.32;
-      var hy = tp.y + Math.sin(st.t * 1.8) * orbitR * 0.18;
-      s.vx = lerp(s.vx, (hx - s.x) * 2.2, dt * 3);
-      s.vy = lerp(s.vy, (hy - s.y) * 2.2, dt * 3);
-      if (P1.beat === 1 && st.t > 2.5 && !st.doneNotified) { st.doneNotified = true; startBeat2(); }
-    } else if (st.name === "startle") {
-      // 受惊退开：逃窜减速，镇定后重新试探接近
-      st.t += dt;
-      s.vx = lerp(s.vx, 0, dt * 1.8);
-      s.vy = lerp(s.vy, 0, dt * 1.8);
-      if (st.t > 1.4) changeHero(s, "approach");
+  function updateHeroSpirit(s,dt,tp) {
+    var state=s.heroState,unit=Math.min(W,H);
+    state.age+=dt;
+    var approach=state.name==='approach';
+    var tx=tp.x-unit*(approach?.068:.082)+Math.sin(state.age*1.55)*unit*.024;
+    var ty=tp.y+Math.sin(state.age*2.4)*unit*.033;
+    var follow=1-Math.exp(-dt*(approach?5:3.6));
+    s.vx=lerp(s.vx,clamp((tx-s.x)*3,-unit*.45,unit*.45),follow);
+    s.vy=lerp(s.vy,clamp((ty-s.y)*3,-unit*.40,unit*.40),follow);
+    s.x+=s.vx*dt;s.y+=s.vy*dt;s.bornT+=dt;
+    s.flash=Math.max(0,s.flash-dt*1.25);
+    if(approach&&(Math.hypot(s.x-tx,s.y-ty)<unit*.029||state.age>1.55)){
+      state.name='stay';s.flash=.35;startBeat2();
     }
-
-    // 猛动受惊（手速超阈值）：亮一下、反向逃窜
-    if (st.name !== "startle" && tp.speed > 720 && st.frightCd <= 0) {
-      changeHero(s, "startle");
-      s.vx = -(dx / dist) * 520;
-      s.vy = -(dy / dist) * 520;
-      s.flash = 1;
-    }
-    st.frightCd = Math.max(st.frightCd - dt, 0);
-
-    s.x += s.vx * dt;
-    s.y += s.vy * dt;
-    s.bornT += dt;
-    s.flash = Math.max(s.flash - dt * 1.4, 0);
   }
 
   /* ---------- 群体成员（轻量群体行为：轨道槽位 + 分离 + 游移） ---------- */
-  function updateFlockSpirit(s, dt, nowS, tp) {
+  function updateFlockSpirit(s,dt,tp) {
     s.wanderPh += dt * 0.7;
-    var R = Math.min(W, H) * 0.17 * s.orbitR;
+    var unit=Math.min(W,H),R=unit*.12*s.orbitR;
     var a = s.orbitA + P1.orbitRot;
     var gx = tp.x + Math.cos(a) * R + Math.cos(s.wanderPh * 1.3) * 14;
     var gy = tp.y + Math.sin(a) * R + Math.sin(s.wanderPh) * 14;
+    if(P1.exitReveal>0){
+      var front=Math.max(W*.76,tp.x+unit*.11);
+      var lineX=clamp(front-(s.lane%5)*unit*.056,0,W*.97);
+      var lineY=H*P1_EXIT.y+(Math.floor(s.lane/5)-1.5)*unit*.035+Math.sin(s.wanderPh)*5;
+      gx=lerp(gx,lineX,P1.exitReveal);gy=lerp(gy,lineY,P1.exitReveal);
+    }
     var desX = (gx - s.x) * 1.8;
     var desY = (gy - s.y) * 1.8;
 
     // 分离：与邻居保持个体空间
+    var spacing=Math.min(30,unit*.04);
     for (var j = 0; j < spirits.length; j++) {
       var o = spirits[j];
       if (o === s) continue;
       var sx = s.x - o.x, sy = s.y - o.y;
       var d2 = sx * sx + sy * sy;
-      if (d2 < 1600 && d2 > 0.01) {           // 40px 个体空间
+      if (d2 < spacing*spacing && d2 > 0.01) {
         var d = Math.sqrt(d2);
-        desX += sx / d * (40 - d) * 4;
-        desY += sy / d * (40 - d) * 4;
+        desX += sx / d * (spacing - d) * 3;
+        desY += sy / d * (spacing - d) * 3;
       }
     }
 
-    var maxV = s.fleeT > 0 ? 420 : 55 + P1.speedBoost * 220;   // 阶段一运动慢
-    s.fleeT = Math.max(s.fleeT - dt, 0);
-    s.vx = lerp(s.vx, clamp(desX, -maxV, maxV), dt * 2.2);
-    s.vy = lerp(s.vy, clamp(desY, -maxV, maxV), dt * 2.2);
+    var maxV=s.fleeT>0?420:clamp(unit*.33,105,290),follow=1-Math.exp(-dt*3.4);
+    s.fleeT=Math.max(0,s.fleeT-dt);
+    s.vx=lerp(s.vx,clamp(desX,-maxV,maxV),follow);
+    s.vy=lerp(s.vy,clamp(desY,-maxV,maxV),follow);
     s.x += s.vx * dt;
     s.y += s.vy * dt;
     s.bornT += dt;
@@ -697,15 +619,14 @@
   }
 
   /* ---------- 阶段一水彩视差：共享 p5 离屏实例，由主 tick 统一绘制 ---------- */
-  var P1Art = { images: {}, textures: {}, ready: false, loading: false, error: null,
+  var P1Art = { images: {}, ready: false, loading: false, error: null,
     runtimeError: null, fade: 0, x: 0, y: 0, visible: false, p5Drawn: false };
   var awakenFx = null;
-  var P1_BACKGROUND_BRIGHTNESS = .30; // 开场环境压暗至原图 30%，低于阶段二水道。
   var P1_LAYERS = [
-    { key: 'base', file: 'assets/images/p1_base.webp', opacity: 1, depth: .05 },
-    { key: 'far', file: 'assets/images/p1_far.webp', opacity: .34, depth: .18 },
-    { key: 'mid', file: 'assets/images/p1_mid.webp', opacity: .65, depth: .48 },
-    { key: 'front', file: 'assets/images/p1_foreground.webp', opacity: .85, depth: 1 }
+    {key:'base',file:'assets/images/p1_ink_water.webp',depth:.05},
+    {key:'far',file:'assets/images/p1_ink_far.webp',depth:.18},
+    {key:'mid',file:'assets/images/p1_ink_mid.webp',depth:.49},
+    {key:'front',file:'assets/images/p1_ink_front.webp',depth:1}
   ];
 
   function initPhase1Art() {
@@ -743,6 +664,7 @@
     // 下潜、待捏合、点亮演出与点亮后的短暂停留均保留原有纯深渊环境。
     if (scene !== SCENE.AWAKEN && scene !== SCENE.HERD) return;
     if (!P1Art.ready) return;
+    if(scene===SCENE.AWAKEN&&P1.beat===1&&P1.beatClock<.24)return;
     var transition = scene === SCENE.HERD ? 1 - easeInOutCubic(morphT) : 1;
     if (transition < .001) {
       if (awakenFx) { awakenFx.remove(); awakenFx = null; }
@@ -751,177 +673,192 @@
     P1Art.fade = Math.min(1, P1Art.fade + dt / 1.2);
     var opacity = P1Art.fade * transition;
     if (opacity < .001) return;
-    var targetX = hand.present ? clamp((hand.cursor.x / W - .5) * 2, -1, 1) : 0;
-    var targetY = hand.present ? clamp((hand.cursor.y / H - .5) * 2, -1, 1) : 0;
+    var pos=emberPos(),targetX=clamp((pos.x/W-.5)*2,-1,1),targetY=clamp((pos.y/H-.5)*2,-1,1);
     var follow = 1 - Math.exp(-dt * 3);
     P1Art.x = lerp(P1Art.x, targetX, follow); P1Art.y = lerp(P1Art.y, targetY, follow);
     var travel = Math.min(W, H) * .025;
     var p = null;
     if (bloomP5) {
       // 同一 p5 实例承担四阶段绘制；单独的背景图层不写入发光拖尾。
-      var scale = Math.min(1, 900 / Math.min(W, H));
+      var scale = Math.min(1, 1500 / Math.max(W, H));
       var fw = Math.max(1, Math.round(W * scale)), fh = Math.max(1, Math.round(H * scale));
       if (!awakenFx || awakenFx.width !== fw || awakenFx.height !== fh) {
         if (awakenFx) awakenFx.remove();
         awakenFx = bloomP5.createGraphics(fw, fh); awakenFx.pixelDensity(1);
       }
-      P1_LAYERS.forEach(function(layer) {
-        if (P1Art.textures[layer.key]) return;
-        var im = P1Art.images[layer.key], texture = bloomP5.createImage(im.width, im.height);
-        texture.drawingContext.drawImage(im, 0, 0);
-        P1Art.textures[layer.key] = texture;
-      });
-      p = awakenFx; p.clear(); p.push(); p.scale(fw / W, fh / H);
-      p.imageMode(bloomP5.CORNER); p.blendMode(bloomP5.BLEND);
+      p=awakenFx;p.clear();
     }
-    ctx.save(); ctx.globalCompositeOperation = 'source-over';
-    if (!p) ctx.filter = 'brightness(' + P1_BACKGROUND_BRIGHTNESS + ')';
+    var depthCtx=p?p.drawingContext:ctx;
+    depthCtx.save();depthCtx.globalCompositeOperation='source-over';
+    if(p)depthCtx.setTransform(p.width/W,0,0,p.height/H,0,0);
+    depthCtx.globalAlpha=p?1:opacity;
     P1_LAYERS.forEach(function(layer) {
       var im = P1Art.images[layer.key];
-      // 同一组原图居中 cover；8% 超出屏幕，覆盖视差位移，横竖屏共用构图。
       var zoom = Math.max(W / im.width, H / im.height) * 1.08;
       var width = im.width * zoom, height = im.height * zoom;
+      if(layer.key!=='base'&&W/H<1.04){
+        width=W*(1.08+layer.depth*.09);height=H*(1.06+layer.depth*.05);
+      }
       var x = (W - width) / 2 - P1Art.x * travel * layer.depth;
       var y = (H - height) / 2 - P1Art.y * travel * layer.depth;
-      if (p) {
-        p.tint(255 * P1_BACKGROUND_BRIGHTNESS, layer.opacity * 255);
-        p.image(P1Art.textures[layer.key], x, y, width, height);
-      } else {
-        ctx.globalAlpha = opacity * layer.opacity;
-        ctx.drawImage(im, x, y, width, height);
-      }
+      depthCtx.drawImage(im,x,y,width,height);
     });
+    var shade=lerp(.39,.20,P1.siteIndex/P1_SITES.length);
+    depthCtx.fillStyle=rgbaStr([2,9,22],shade);depthCtx.fillRect(0,0,W,H);
+    depthCtx.restore();
     if (p) {
-      p.noTint(); p.pop(); ctx.globalAlpha = opacity;
-      ctx.drawImage(p.canvas, 0, 0, W, H); P1Art.p5Drawn = true;
+      ctx.save();ctx.globalAlpha=opacity;
+      ctx.drawImage(p.canvas,0,0,W,H);ctx.restore();P1Art.p5Drawn=true;
     }
-    ctx.restore(); P1Art.visible = true;
+    P1Art.visible=true;
   }
 
   /* ---------- 节拍推进 ---------- */
   function startBeat1() {
-    scene = SCENE.AWAKEN;
-    sceneClock = 0;
-    P1.beat = 1;
-    P1.beatClock = 0;
-    trailMode = true;
-    // 拖尾层起点：铺实纯黑，避免上一场景残影混入光带
-    tctx.fillStyle = "#000";
-    tctx.fillRect(0, 0, W, H);
-    // 第一只光灵从画面外的黑暗中登场
-    var ang = rand(0, Math.PI * 2);
-    var R = Math.hypot(W, H) / 2 + 80;
-    var e = emberPos();
-    heroSpirit = makeSpirit(e.x + Math.cos(ang) * R, e.y + Math.sin(ang) * R, {
-      mode: "hero", heroState: newHeroState("approach"), size: 1.15, bright: 1.15
+    scene=SCENE.AWAKEN;sceneClock=0;resetPhase1();P1.beat=1;trailMode=true;
+    tctx.fillStyle='#000';tctx.fillRect(0,0,W,H);
+    var unit=Math.min(W,H),e=emberPos();
+    heroSpirit=makeSpirit(clamp(e.x-unit*.20,W*.10,W*.86),
+      clamp(e.y+unit*.055,H*.17,H*.75),{mode:'hero',heroState:{name:'approach',age:0},size:1.15,bright:1.15});
+    heroSpirit.lane=0;spirits.push(heroSpirit);
+    P1.sites=P1_SITES.map(function(marker){
+      var seeds=[];
+      for(var i=0;i<marker.count;i++){
+        var angle=i*2.39996+rand(-.14,.14),radius=.016+.046*Math.sqrt(i/(marker.count-1));
+        seeds.push({x:Math.cos(angle)*radius,y:Math.sin(angle)*radius*.72,phase:rand(0,Math.PI*2)});
+      }
+      return {x:marker.x,y:marker.y,seeds:seeds,hold:0,released:0,time:0,active:false};
     });
-    spirits.push(heroSpirit);
+    herdHud.hidden=false;herdHud.dataset.phase='1';herdHud.dataset.beat='1';
+    herdHud.classList.remove('quiet');
+    herdHud.querySelector('.herd-chapter').textContent='01 / AWAKENING';
+    herdTitle.textContent='苏醒';herdProgress.textContent='';
+    updatePhase1Hud(e);
   }
 
   function startBeat2() {
-    if (P1.beat >= 2) return; // 第一只继续环游/驻留时不重复重置唤醒计时
-    P1.beat = 2;
-    P1.beatClock = 0;
-    P1.gatherHold = 0;
-    P1.wakeTimer = 0;
-    P1.icon = "gather";         // 角落极简图标：提示张手（无文字教学，方案 4.3）
+    if(P1.beat!==1)return;
+    P1.beat=2;P1.beatClock=0;herdHud.dataset.beat='2';
+    initPhase2Art();
   }
 
   function startBeat3() {
     Journey.woken=Math.max(Journey.woken,spirits.length);
-    P1.beat = 3;
-    P1.beatClock = 0;
-    P1.icon = null;
-    P1.groupOrbitDone = false;
-    resonanceFlash = 1;                       // 全屏冷白共鸣闪光
-    for (var i = 0; i < spirits.length; i++) spirits[i].flash = 1.2;  // 全体同步亮一下
-    P1.speedBoost = 1;                        // 群体环流提速窗口
+    P1.beat=3;P1.beatClock=0;herdHud.dataset.beat='3';
+    herdTitle.textContent='微光共鸣';resonanceFlash=.52;
+    if(heroSpirit){heroSpirit.mode='flock';heroSpirit.heroState=null;}
+    spirits.forEach(function(s){s.flash=.74;});
+    bloomSound('fusion',0);
   }
 
-  // 唤醒一颗沉睡光点：直接由标题页遗留的粒子转化（同源相续），远处优先
-  function wakeOneSpirit() {
-    var idx = -1;
-    var minD = Math.min(W, H) * 0.2;
-    for (var i = 0; i < particles.length; i++) {
-      var d = Math.hypot(particles[i].x - W / 2, particles[i].y - H * 0.47);
-      if (d > minD && Math.random() < 0.4) { idx = i; break; }
-    }
-    var x, y;
-    if (idx >= 0) {
-      x = particles[idx].x;
-      y = particles[idx].y;
-      particles.splice(idx, 1);
-    } else {                                   // 粒子耗尽则从黑暗边缘新生
-      var a = rand(0, Math.PI * 2);
-      var R = Math.hypot(W, H) * 0.45;
-      x = W / 2 + Math.cos(a) * R;
-      y = H * 0.47 + Math.sin(a) * R;
-    }
-    var s = makeSpirit(x, y);
-    s.orbitA = Math.atan2(y - H * 0.47, x - W / 2) - P1.orbitRot;   // 入场即落位当前环流
-    spirits.push(s);
+  function phase1SeedPosition(site,seed) {
+    var unit=Math.min(W,H);
+    return {x:site.x*W+(seed.x+Math.sin(sceneClock*.7+seed.phase)*.006)*unit,
+      y:site.y*H+(seed.y+Math.cos(sceneClock*.8+seed.phase)*.006)*unit};
   }
-
-  // 握拳：群体受惊退散（冷却防连发）
+  function phase1NearSite(tp,site) {
+    var reach=Math.min(W,H)*(P1.siteIndex===0?.151:.135);
+    return Math.hypot(tp.x-site.x*W,tp.y-site.y*H)<=reach;
+  }
   function scatterSpirits(tp) {
-    if (P1.scatterCd > 0) return;
-    P1.scatterCd = 0.9;
-    for (var i = 0; i < spirits.length; i++) {
-      var s = spirits[i];
-      if (s.mode !== "flock") continue;
-      var dx = s.x - tp.x, dy = s.y - tp.y;
-      var d = Math.hypot(dx, dy) || 1;
-      var sp = rand(240, 400);
-      s.vx += dx / d * sp;
-      s.vy += dy / d * sp;
-      s.fleeT = rand(0.5, 0.9);
-      s.flash = 0.7;
+    if(P1.scatterCd>0)return;
+    P1.scatterCd=.9;
+    spirits.forEach(function(s){
+      if(s.mode!=='flock')return;
+      var dx=s.x-tp.x,dy=s.y-tp.y,d=Math.hypot(dx,dy)||1,velocity=rand(240,400);
+      s.vx+=dx/d*velocity;s.vy+=dy/d*velocity;
+      s.fleeT=rand(.5,.9);s.flash=.7;
+    });
+  }
+  function updateBeat2(dt,tp) {
+    var site=P1.sites[P1.siteIndex];
+    if(!site)return;
+    P1.scatterCd=Math.max(0,P1.scatterCd-dt);
+    var gesture=hand.present?bloomGesture():P1.pointer?'Gather':'Neutral';
+    if(gesture==='Disperse'){site.hold=0;scatterSpirits(tp);}
+    if(!site.active){
+      if(gesture==='Gather'&&phase1NearSite(tp,site))site.hold+=dt;
+      else site.hold=Math.max(0,site.hold-dt*.72);
+      if(site.hold<.28)return;
+      site.active=true;bloomSound('pulse',P1.siteIndex);
+    }
+
+    site.time+=dt;
+    while(site.released<site.seeds.length&&site.time>=site.released*.16){
+      var point=phase1SeedPosition(site,site.seeds[site.released++]);
+      var spirit=makeSpirit(point.x,point.y);
+      spirit.lane=spirits.length;
+      spirit.orbitA=Math.atan2(point.y-tp.y,point.x-tp.x)-P1.orbitRot;
+      spirit.flash=.42;spirits.push(spirit);
+    }
+    if(site.released===site.seeds.length){
+      P1.siteIndex++;
+      if(P1.siteIndex===P1.sites.length)startBeat3();
     }
   }
-
-  function updateBeat2(dt, tp) {
-    var g = currentGesture();
-    P1.scatterCd = Math.max(P1.scatterCd - dt, 0);
-
-    if (g === "Gather") {
-      P1.gatherHold += dt;
-    } else if (g === "Disperse") {
-      P1.gatherHold = 0;
-      scatterSpirits(tp);
-      if (P1.gatherHold < P1_TIMING.gatherHold) P1.icon = "gather";
-    } else {
-      P1.gatherHold = Math.max(P1.gatherHold - dt * 0.5, 0);   // 中性缓慢衰减
-    }
-
-    // 张手保持片刻后进入苏醒流，仍逐只唤醒并保留 20 只的群体规模。
-    if (P1.gatherHold >= P1_TIMING.gatherHold) {
-      P1.icon = null;
-      P1.wakeTimer += dt;
-      if (P1.wakeTimer >= P1_TIMING.wakeInterval && spirits.length < BEAT2_TARGET) {
-        P1.wakeTimer = 0;
-        wakeOneSpirit();
-      }
-    }
-
-    if (spirits.length >= BEAT2_TARGET) startBeat3();
+  function updateBeat3(tp) {
+    P1.exitReveal=easeInOutCubic(clamp((P1.beatClock-.36)/1.45,0,1));
+    if(P1.exitReveal<.90||!phase1HasInput())return;
+    if(tp.x<W*(P1_EXIT.x-.052)||Math.abs(tp.y-H*P1_EXIT.y)>H*.18)return;
+    P1.beat=4;
+    enterHerd();
   }
-
-  function updateBeat3(dt) {
-    // 共鸣闪光稍歇后，群体完整环流一圈，再进入阶段二。
-    if (P1.beatClock > P1_TIMING.resonancePause && !P1.groupOrbitDone) {
-      P1.orbitRot += dt * (Math.PI * 2 / P1_TIMING.groupOrbitSeconds);
-      P1.groupOrbitAcc = (P1.groupOrbitAcc || 0) + dt * (Math.PI * 2 / P1_TIMING.groupOrbitSeconds);
-      if (P1.groupOrbitAcc >= Math.PI * 2) {
-        P1.groupOrbitDone = true;
-        P1.beat = 4;                          // 阶段一完成
-        if (heroSpirit && heroSpirit.mode === "hero") {
-          heroSpirit.mode = "flock";          // 主角归群
-          heroSpirit.heroState = null;
-        }
-        enterHerd();                          // 无缝滑入阶段二 · 放牧（方案：一段式旅程）
-      }
+  function updatePhase1Hud(tp) {
+    var cue='移动掌心，第一只光灵会跟过来';
+    if(P1.beat===2){
+      var site=P1.sites[P1.siteIndex];
+      if(site.active)cue='它们醒了，正在靠近火种';
+      else if(phase1NearSite(tp,site))cue=hand.present?'张开手掌片刻，唤醒这团微光':'按住片刻，唤醒这团微光';
+      else cue=['带着火种靠近左下方的微光','带光群游向稍高处的微光','带光群游向右侧的微光'][P1.siteIndex];
+    }else if(P1.beat===3){
+      cue=P1.exitReveal>.36?'跟着光群向右游，穿过水道入口':'光灵聚在一起，深处传来回响';
     }
-    if (P1.groupOrbitDone) P1.speedBoost = Math.max(P1.speedBoost - dt * 0.8, 0);
+    if(!phase1HasInput()&&P1.beatClock>.6&&(P1.beat!==2||!P1.sites[P1.siteIndex].active))
+      cue=P1.beat===3?'向右带领光群，或按住画面向右拖动':'移动掌心带路，或按住画面拖动火种';
+    var progress='唤醒 '+spirits.length+' / '+P1_TOTAL;
+    if(herdCue.textContent!==cue)herdCue.textContent=cue;
+    if(herdProgress.textContent!==progress)herdProgress.textContent=progress;
+  }
+  function drawPhase1Waypoints(now) {
+    if(scene!==SCENE.AWAKEN)return;
+    var unit=Math.min(W,H);
+    if(P1.beat===2){
+      ctx.save();ctx.globalCompositeOperation='lighter';
+      P1.sites.forEach(function(site,i){
+        if(i<P1.siteIndex)return;
+        var current=i===P1.siteIndex,hold=clamp(site.hold/.28,0,1);
+        var halo=(.056+.024*hold)*unit;
+        drawSoftEmberGlow(ctx,site.x*W,site.y*H,halo,[57,178,211],current?.21+hold*.2:.05);
+        site.seeds.forEach(function(seed,k){
+          if(k<site.released)return;
+          var q=phase1SeedPosition(site,seed),pulse=.6+.4*Math.sin(now*2.15+seed.phase);
+          var r=(current?2.2:1.55)*Math.max(.66,unit/800)*(1+hold*.36);
+          var light=(current?.54+.35*pulse:.18+.13*pulse);
+          var ink=mixRgb([141,211,231],[254,229,177],hold);
+          drawSoftEmberGlow(ctx,q.x,q.y,r*3.6,ink,light*.4);
+          ctx.fillStyle=rgbaStr(ink,light);
+          ctx.beginPath();ctx.arc(q.x,q.y,r,0,Math.PI*2);ctx.fill();
+        });
+      });
+      ctx.restore();
+    }
+    if(P1.exitReveal<=0)return;
+    var x=W*P1_EXIT.x,y=H*P1_EXIT.y,reveal=P1.exitReveal;
+    ctx.save();ctx.globalCompositeOperation='lighter';
+    drawSoftEmberGlow(ctx,x,y,unit*.23,[42,126,170],reveal*.4);
+    for(var i=0;i<17;i++){
+      var t=(now*.42+i/17)%1,dx=lerp(-.22,.17,t)*W;
+      var dy=(Math.sin(t*9.4+i*2.3)*.034+i%3*.012)*unit;
+      ctx.fillStyle=rgbaStr([133,216,235],reveal*Math.sin(t*Math.PI)*.54);
+      ctx.beginPath();ctx.arc(x+dx,y+dy,Math.max(.9,unit*.0017),0,Math.PI*2);ctx.fill();
+    }
+    ctx.restore();
+    if(P2Art.ready){
+      var u=p2Unit();
+      ctx.save();ctx.globalAlpha=.94*reveal;
+      drawReefPlate({x:x,y:y-p2RouteAt(0).y*u},u,true);
+      ctx.restore();
+    }
   }
 
   /* ============================================
@@ -1123,13 +1060,15 @@
     initPhase2Art(); resetPhase2();
     herdHud.dataset.phase="2";document.querySelector(".herd-chapter").textContent="02 / THE DESCENT";
     scene = SCENE.HERD; sceneClock = 0;
-    var u = p2Unit(), pos = emberPos();
+    var u = p2Unit(), pos = emberPos(),entryY=p2RouteAt(0).y;
+    P2.fromAwakening=P1.beat===4&&P2Art.ready;
     // 通道在右侧等待；保留阶段一火种的屏幕位置，不将它拉回画面中央。
-    var edge=Math.max(W*.78,pos.x+W*.16);
+    var edge=P2.fromAwakening?W*P1_EXIT.x:Math.max(W*.78,pos.x+W*.16);
+    var mouthY=P2.fromAwakening?H*P1_EXIT.y:pos.y;
     P2.camera.x=(W/2-edge)/u;
-    P2.leader = { x: P2.camera.x+(pos.x-W/2)/u, y: p2RouteAt(0).y };
-    P2.camera.y = P2.leader.y - (pos.y - H * .47) / u;
-    P2.entrySlide=Math.max(0,(W+40-edge)/u);
+    P2.leader={x:P2.camera.x+(pos.x-W/2)/u,y:entryY+(pos.y-mouthY)/u};
+    P2.camera.y=entryY-(mouthY-H*.47)/u;
+    P2.entrySlide=P2.fromAwakening?0:Math.max(0,(W+40-edge)/u);
     spirits.forEach(function (s, i) {
       s.lane = i; s.straggleT = 0; s.shadowDim = 1;
       s.wx = P2.camera.x + (s.x - W / 2) / u;
@@ -1652,11 +1591,26 @@
     if (herdHud) herdHud.classList.toggle("quiet", active && !P2.shadow && !P2.shadowWarning && !P2.blocked && P2.cueClock > 12);
   }
 
-  function drawReefs(nowS) {
-    if (scene !== SCENE.HERD || !P2Art.ready || morphT < .02) return;
-    var u = p2Unit(), origin = p2Screen(0, 0);
-    ctx.save(); ctx.globalAlpha = .94 * P2Art.fade;
-    ctx.translate(p2RockOffset(),0);
+  var reefMouthFrame=null;
+  function drawReefPlate(origin,u,feather) {
+    if(!feather||origin.x<=0){paintReefPlate(origin,u);return;}
+    if(origin.x>=W)return;
+    // 入口图块在旧海盆内逐渐显露，柔化图块左侧与水体的接缝。
+    if(!reefMouthFrame)reefMouthFrame=document.createElement('canvas');
+    var w=Math.ceil(W-origin.x),h=Math.ceil(H);
+    if(reefMouthFrame.width!==w||reefMouthFrame.height!==h){reefMouthFrame.width=w;reefMouthFrame.height=h;}
+    var output=ctx;
+    ctx=reefMouthFrame.getContext('2d');ctx.clearRect(0,0,w,h);
+    try{
+      paintReefPlate({x:0,y:origin.y},u);
+      ctx.save();ctx.globalCompositeOperation='destination-in';
+      var fade=ctx.createLinearGradient(0,0,Math.min(w*.66,W*.07),0);
+      fade.addColorStop(0,'transparent');fade.addColorStop(1,'white');
+      ctx.fillStyle=fade;ctx.fillRect(0,0,w,h);ctx.restore();
+    }finally{ctx=output;}
+    ctx.drawImage(reefMouthFrame,origin.x,0);
+  }
+  function paintReefPlate(origin,u) {
     var reef=P2Art.images.reef,reefWidth=P2_WORLD_W*u,reefHeight=P2_WORLD_H*u;
     ctx.drawImage(reef,origin.x,origin.y,reefWidth,reefHeight);
     if(origin.y>0||origin.y+reefHeight<H){
@@ -1666,6 +1620,14 @@
       ctx.save();ctx.translate(origin.x,above?origin.y:origin.y+reefHeight);ctx.scale(1,-1);
       ctx.drawImage(reef,0,above?0:reef.height-strip,reef.width,strip,0,above?0:-cover,reefWidth,cover);ctx.restore();
     }
+  }
+  function drawReefs(nowS) {
+    if (scene !== SCENE.HERD || !P2Art.ready || (morphT < .02&&!P2.fromAwakening)) return;
+    var u = p2Unit(), origin = p2Screen(0, 0);
+    ctx.save();ctx.globalAlpha=.94*(P2.fromAwakening?lerp(P1.exitReveal,1,P2Art.fade):P2Art.fade);
+    ctx.translate(p2RockOffset(),0);
+    drawReefPlate(origin,u,P2.fromAwakening&&!P2.routeLocked);
+    ctx.globalAlpha=.94*P2Art.fade;
     ctx.globalCompositeOperation = "lighter";
     P2.dust.forEach(function (dust) {
       if (dust.taken) return;
@@ -3300,22 +3262,23 @@
     else feedback.textContent=P4.beat===3?'拍手已启用 · 拍一下点亮海面':'拍手已启用 · 光灵抵达后可点亮海面';
   }
 
-  function updatePhase1(dt, nowS) {
+  function updatePhase1(dt) {
     P1.beatClock += dt;
     P1.orbitRot += dt * 0.22;                  // 群体常态环流缓速
     var tp = phase1Target();
     for (var i = 0; i < spirits.length; i++) {
       var s = spirits[i];
-      if (s.mode === "hero" && s.heroState) updateHeroSpirit(s, dt, nowS, tp);
-      else updateFlockSpirit(s, dt, nowS, tp);
+      if (s.mode === "hero" && s.heroState) updateHeroSpirit(s,dt,tp);
+      else updateFlockSpirit(s,dt,tp);
     }
     if (P1.beat === 2) updateBeat2(dt, tp);
-    else if (P1.beat === 3) updateBeat3(dt);
+    else if (P1.beat === 3) updateBeat3(tp);
+    if(scene===SCENE.AWAKEN)updatePhase1Hud(tp);
   }
 
   /* ---------- 角落极简手势图标（无文字教学，方案 4.3） ---------- */
   function drawGestureIcon(nowS) {
-    var icon = scene === SCENE.HERD ? P2.icon : P1.icon;
+    var icon=P2.icon;
     if (!icon) return;
     var x = 44, y = H - 56, r = 13;
     var pulse = 0.28 + 0.16 * Math.sin(nowS * 3);
@@ -3709,16 +3672,7 @@
     // 阶段一状态复位
     spirits.length = 0;
     heroSpirit = null;
-    P1.beat = 0;
-    P1.beatClock = 0;
-    P1.orbitRot = 0;
-    P1.speedBoost = 0;
-    P1.gatherHold = 0;
-    P1.wakeTimer = 0;
-    P1.scatterCd = 0;
-    P1.icon = null;
-    P1.groupOrbitAcc = 0;
-    P1.groupOrbitDone = false;
+    resetPhase1();
     resonanceFlash = 0;
     hand.debugCategory = null;
     pendingIgnite = false;
@@ -3818,7 +3772,7 @@
     else if (scene === SCENE.IGNITED) {
       if (sceneClock > BEAT1_DELAY) startBeat1();     // 点亮稍歇，第一只光灵登场
     }
-    else if (scene === SCENE.AWAKEN) updatePhase1(dt, nowS);
+    else if (scene === SCENE.AWAKEN) updatePhase1(dt);
     else if (scene === SCENE.HERD) updatePhase2(dt, nowS);
     else if (scene === SCENE.BLOOM) updatePhase3(dt, nowS);
     else if(scene===SCENE.ASCEND)updatePhase4(dt);
@@ -3897,6 +3851,7 @@
 
     // 礁石实体与掠食者阴影（环境层，主画布锐利绘制）
     drawShadow(nowS);  // 黑影在岩壁后、水道内掠过。
+    drawPhase1Waypoints(nowS);
     drawReefs(nowS);
 
     drawBloomEffects(nowS);
@@ -3943,7 +3898,7 @@
     // 角落极简手势图标（节拍 2 教学提示；阶段二掠食者捏合教学）
     drawPredatorWarning();
     drawAscensionFinalOverlay();
-    if (scene === SCENE.AWAKEN || scene === SCENE.HERD) drawGestureIcon(nowS);
+    if(scene===SCENE.HERD)drawGestureIcon(nowS);
 
     // 手势检测（内部节流 ~15fps）
     detectHand(now);
@@ -4007,6 +3962,20 @@
     }
   });
   document.addEventListener("mouseleave", function () { mouse.active = false; });
+  function steerAwakening(event) {
+    P1.pointer={id:event.pointerId,x:clamp(event.clientX/W,0,1),y:clamp(event.clientY/H,0,1)};
+  }
+  canvas.addEventListener('pointerdown',function(event){
+    if(scene===SCENE.AWAKEN&&!hand.present&&event.button===0){
+      steerAwakening(event);canvas.setPointerCapture(event.pointerId);
+    }
+  });
+  canvas.addEventListener('pointermove',function(event){
+    if(scene===SCENE.AWAKEN&&P1.pointer&&P1.pointer.id===event.pointerId)steerAwakening(event);
+  });
+  canvas.addEventListener('lostpointercapture',function(event){
+    if(P1.pointer&&P1.pointer.id===event.pointerId)P1.pointer=null;
+  });
 
   document.getElementById("camera-retry").addEventListener("click", function (event) {
     event.stopPropagation();
@@ -4063,7 +4032,7 @@
     morph: function () { return morphT; },
     p1: function() { return { assetsReady: P1Art.ready, assetsError: P1Art.error && String(P1Art.error),
       p5Ready: !!bloomP5, p5Drawn: P1Art.p5Drawn, visible: P1Art.visible, fade: P1Art.fade,
-      x: P1Art.x, y: P1Art.y, layers: P1_LAYERS.length }; },
+      x:P1Art.x,y:P1Art.y,layers:P1_LAYERS.length,site:P1.siteIndex,exitReveal:P1.exitReveal }; },
     previewPhase1: function() {
       resetAll(); screenEl.style.display = 'none';
       ember.lit = true; ember.alpha = 1; ember.scale = .45;
@@ -4136,6 +4105,7 @@
     front:'assets/images/p2_azure_near.webp'
   };
 
+  resetPhase1();
   resetPhase2();resetPhase3();resetPhase4();
   resize();
   requestAnimationFrame(function (now) {
