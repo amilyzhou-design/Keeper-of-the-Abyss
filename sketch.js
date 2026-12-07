@@ -1769,8 +1769,9 @@
   var bloomP5 = null, bloomFx = null, bloomRuntime = null, bloomRuntimeError = null;
   var bloomAudio = null, bloomAudioEnabled = true;
   var BLOOM_CHARGE_SECONDS = 27, BLOOM_DUST_LIMIT = 24, BLOOM_DUST_PER_SPIRIT = 3;
-  var BLOOM_DUST_INTERVAL = .8, BLOOM_CAPTURE_SECONDS = 1.16;
-  var BLOOM_CURRENT_NOTICE=5, BLOOM_CURRENT_START=7, BLOOM_CURRENT_END=21;
+  var BLOOM_DUST_INTERVAL = .8;
+  var BLOOM_WAVE_TIMES=[4.8,9,13.6,18,22.5];
+  var BLOOM_WAVE_TAIL=2.6;
   var BLOOM_CHARGE_COLOR=[174,246,221];
   var BLOOM_SEED_BASE = 3, BLOOM_SEED_INTERVAL = 1.15, BLOOM_EXIT_SECONDS = 6.5;
   var P3_PALETTE = [[79,195,247], [155,126,222], [242,193,78], [106,224,174]];
@@ -1783,9 +1784,9 @@
 
   function resetPhase3() {
     P3={beat:0,clock:0,beatClock:0,collected:0,dust:[],rings:[],current:null,chargeMarks:[],
-      captures:[],flowMotes:[],schools:[],
+      followingDust:[],seaSnow:[],schools:[],
       leader:{x:900,y:560},camera:{x:900,y:560},frameShift:{x:0,y:0},
-      vortex:0,vortexRadius:150,turn:0,path:[],inputLast:null,inputSpeed:0,returnPeak:0,
+      vortex:0,turn:0,path:[],inputLast:null,inputSpeed:0,returnPeak:0,
       split:0,splitReady:false,mergeHold:0,lastSide:0,splitAt:0,separated:false,
       splitAnchor:null,splitHold:0,dualHold:0,splitMode:'single',inputMissingFor:0,
       merging:false,mergeStyle:'gentle',fusion:null,prevSpacing:null,wasCentered:false,
@@ -1891,12 +1892,12 @@
   function seedBloomDust(topOnly,edible) {
     var b=bloomBounds();
     var x=900+rand(-b.x*.9,b.x*.9),y=topOnly?560-b.y-20:560+rand(-b.y*.85,b.y*.8);
-    return {x:x,y:y,vx:rand(-5,5),vy:rand(8,17),phase:rand(0,Math.PI*2),size:edible?rand(1.4,2.3):rand(.7,1.2),edible:edible,value:1,currentIndex:null,hidden:false};
+    return {x:x,y:y,vx:rand(-5,5),vy:rand(8,17),phase:rand(0,Math.PI*2),size:edible?rand(1.4,2.3):rand(.7,1.2),edible:edible,value:1,wave:null,flow:null,opacity:1};
   }
   function seedBloomScenery() {
-    for(var i=0;i<82;i++){
-      P3.flowMotes.push({along:(i+rand(0,.9))/82,lane:rand(-1.5,1.5),speed:rand(.14,.25),
-        size:rand(.55,1.55),opacity:rand(.18,.51),phase:rand(0,Math.PI*2)});
+    for(var i=0;i<128;i++){
+      P3.seaSnow.push({x:rand(0,1),y:rand(0,1),speed:rand(.011,.027),
+        size:rand(.55,1.65),opacity:rand(.16,.49),phase:rand(0,Math.PI*2)});
     }
     P3.schools=[{height:.26,phase:-.95,period:33,depth:.58},{height:.68,phase:.8,period:42,depth:.84}];
     P3.schools.forEach(function(school,i){
@@ -1997,15 +1998,6 @@
     var a=-Math.PI/2+index*Math.PI*2/3;
     return {x:P3.leader.x+Math.cos(a)*120,y:P3.leader.y+Math.sin(a)*95};
   }
-  function bloomChargePosition(mark) {
-    var angle=mark.slot*Math.PI/4+P3.clock*.7;
-    var stored=mark.seedIndex===null,from=stored?P3.leader:mark;
-    var target=stored?{
-      x:P3.leader.x+Math.cos(angle)*112,y:P3.leader.y+Math.sin(angle)*72
-    }:bloomSeedPosition(mark.seedIndex);
-    var t=easeInOutCubic(clamp((P3.clock-mark.arrivedAt)/.43,0,1));
-    return {x:lerp(from.x,target.x,t),y:lerp(from.y,target.y,t)-Math.sin(t*Math.PI)*12};
-  }
   function bloomLightCenter(index) {
     var side=index?1:-1, distance=Math.min(260,bloomBounds().x*.6);
     return {x:900+side*P3.split*distance,y:560+side*P3.split*25};
@@ -2041,8 +2033,7 @@
     if(!prev || Math.hypot(wx-prev.x,wy-prev.y)>8){
       path.push({x:wx,y:wy,t:P3.clock});
       while(path.length>40 || (path.length && P3.clock-path[0].t>2.4))path.shift();
-      var turn=0,length=0,minX=wx,maxX=wx,minY=wy,maxY=wy;
-      path.forEach(function(p){minX=Math.min(minX,p.x);maxX=Math.max(maxX,p.x);minY=Math.min(minY,p.y);maxY=Math.max(maxY,p.y);});
+      var turn=0,length=0;
       for(var i=2;i<path.length;i++){
         var a=path[i-2],c=path[i-1],d=path[i];
         turn+=normAngle(Math.atan2(d.y-c.y,d.x-c.x)-Math.atan2(c.y-a.y,c.x-a.x));
@@ -2050,7 +2041,6 @@
       }
       if(Math.abs(turn)>2.1 && length>100){
         P3.vortex=Math.min(1,P3.vortex+dt*5+.1);P3.turn=Math.sign(turn);
-        P3.vortexRadius+=(clamp(Math.max(maxX-minX,maxY-minY)*1.05,90,240)-P3.vortexRadius)*Math.min(1,dt*3);
       }
     }
     if(P3.beat!==2)return;
@@ -2137,78 +2127,129 @@
     projectBloomSpirit(s);
   }
 
-  function bloomCurrentPoint(bounds,t) {
-    return {x:900+P3.current.side*lerp(-.56,.68,t)*bounds.x,
-      y:560+(.28-.52*t-.27*Math.sin(t*Math.PI))*bounds.y};
+  function seedBloomFoam(collectible) {
+    return {delay:collectible?rand(.15,1.4):rand(0,3.5),life:rand(7.7,10.4),
+      cross:rand(-.78,.78),scatter:rand(-1,1),turn:rand(0,Math.PI*2),
+      roll:rand(.73,1.29),drift:rand(-.14,.14),
+      size:rand(.72,2.1),opacity:rand(.16,.61)};
   }
-  function bloomFlowPoint(bounds,t,lane,time) {
-    var point=bloomCurrentPoint(bounds,t);
-    var wave=t*7.8-time*1.53;
-    var spread=(.74+.26*Math.sin(t*4.5+time*.61))*Math.sin(clamp(.12+t*.78,.02,.98)*Math.PI);
-    point.y+=bounds.y*(lane*.31*spread+Math.sin(wave+lane*.65)*(.065+.05*Math.abs(lane)));
-    return point;
+  function spawnBloomWave(current,index) {
+    var wave={start:BLOOM_WAVE_TIMES[index],side:current.side,
+      lift:[.02,-.23,.21,-.12,.15][index],lean:rand(-.4,.34),
+      curl:rand(.8,1.22),phase:rand(0,Math.PI*2),foam:[]};
+    for(var i=0;i<340;i++){
+      var foam=seedBloomFoam(false);
+      if(i<110){
+        foam.cross*=.34;foam.delay=rand(.44,2.68);foam.life=rand(8.2,9.75);
+      }else if(i<230){foam.cross*=.63;}
+      wave.foam.push(foam);
+    }
+    for(var j=0;j<6;j++){
+      var dust=seedBloomDust(false,true);
+      dust.value=2;dust.size=2.65;dust.wave=wave;dust.flow=seedBloomFoam(true);
+      dust.flow.delay=j*.21+rand(.12,.46);dust.opacity=0;
+      P3.dust.push(dust);
+    }
+    current.waves.push(wave);
   }
-  function updateBloomCurrent() {
-    var elapsed=P3.chargeTime;
-    if(!P3.current&&elapsed>=BLOOM_CURRENT_NOTICE){
-      P3.current={side:P3.leader.x<900?1:-1,released:false,settled:false};
+  function bloomWavePoint(wave,particle,age,bounds,point) {
+    var t=clamp(age/particle.life,0,1);
+    var roll=particle.turn+t*6.7*particle.roll;
+    var swell=Math.sin(Math.PI*t);
+    var breaking=easeInOutCubic(clamp((t-.43)/.49,0,1));
+    var elapsed=age+particle.delay;
+    var rise=Math.sin(Math.PI*clamp((elapsed-.85)/9.5,0,1));
+    var shoulder=(particle.delay-1.27)*1.03+(particle.life-9)*.26;
+    var crest=rise*Math.exp(-shoulder*shoulder)*wave.curl;
+    var curl=(1-breaking*.57)*swell*wave.curl;
+    // 浪头聚拢抬高，经过水盆后回卷，细沫沿原来的速度向周围散开。
+    var x=lerp(-1.23,1.24,t)+(Math.cos(roll)*.13+particle.drift)*curl+particle.scatter*breaking*.17+
+      crest*(.12+.09*Math.sin(roll));
+    var y=wave.lift+wave.lean*(t-.5)-swell*.18-crest*.67+Math.sin(t*6.6+wave.phase)*.10+
+      particle.cross*(.15+swell*.30+breaking*.38)+Math.sin(roll)*curl*.17+particle.scatter*breaking*.30;
+    point.x=900+wave.side*x*bounds.x;
+    point.y=560+y*bounds.y;
+  }
+  function updateBloomCurrent(dt) {
+    if(!P3.current&&P3.chargeTime>=BLOOM_WAVE_TIMES[0]){
+      P3.current={side:P3.leader.x<900?1:-1,next:0,time:0,tail:0,waves:[]};
     }
     if(!P3.current)return;
-    if(!P3.current.released&&elapsed>=BLOOM_CURRENT_START){
-      P3.current.released=true;
-      for(var i=0;i<8;i++){
-        var dust=seedBloomDust(false,true);
-        dust.value=2;dust.currentIndex=i;dust.size=2.8;
-        P3.dust.push(dust);
-      }
+    var current=P3.current;
+    if(P3.beat!==1)current.tail=Math.min(BLOOM_WAVE_TAIL,current.tail+dt);
+    current.time=P3.chargeTime+current.tail;
+    while(current.next<BLOOM_WAVE_TIMES.length&&current.time>=BLOOM_WAVE_TIMES[current.next]){
+      spawnBloomWave(current,current.next++);
     }
-    if(elapsed>=BLOOM_CURRENT_END&&!P3.current.settled){
-      P3.current.settled=true;
-      P3.dust.forEach(function(d){
-        if(d.currentIndex===null)return;
-        d.currentIndex=null;d.value=1;d.size=2;d.hidden=false;
-        d.vx=P3.current.side*-8;d.vy=12;
-      });
-    }
+    while(current.waves.length&&current.time-current.waves[0].start>14)current.waves.shift();
   }
   function collectBloomDust(d) {
-    var dx=d.x-P3.leader.x,dy=(d.y-P3.leader.y)/.73;
-    P3.captures.push({x:d.x,y:d.y,angle:Math.atan2(dy,dx),radius:Math.hypot(dx,dy),
-      direction:P3.turn||1,startedAt:P3.clock,value:d.value});
     var before=Math.floor(P3.collected/BLOOM_DUST_PER_SPIRIT);
     P3.collected=Math.min(BLOOM_DUST_LIMIT,P3.collected+d.value);
-    if(Math.floor(P3.collected/BLOOM_DUST_PER_SPIRIT)>before){
-      P3.chargeMarks.push({slot:before,arrivedAt:P3.clock+BLOOM_CAPTURE_SECONDS,seedIndex:null,spent:false});
-    }
+    var stored=Math.floor(P3.collected/BLOOM_DUST_PER_SPIRIT)>before;
+    var turn=rand(0,Math.PI*2),kick=rand(32,73);
+    var mote={x:d.x,y:d.y,vx:Math.cos(turn)*kick,vy:Math.sin(turn)*kick,
+      phase:turn,speed:rand(.47,1.62),radius:rand(64,142),age:0,life:rand(2.2,3.9),
+      bright:d.value===2,stored:stored,seedIndex:null,spent:false,wake:[],wakeAge:0};
+    P3.followingDust.push(mote);
+    if(stored)P3.chargeMarks.push(mote);
     P3.eatCooldown=BLOOM_DUST_INTERVAL;P3.pulse=.75;
-    bloomRing(P3.leader.x,P3.leader.y,d.value===2?BLOOM_CHARGE_COLOR:P3_PALETTE[0]);
     bloomSound('dust',P3.collected);
-    Object.assign(d,seedBloomDust(true,true));
+  }
+  function updateBloomFollowingDust(dt) {
+    if(dt<=0)return;
+    for(var i=P3.followingDust.length-1;i>=0;i--){
+      var mote=P3.followingDust[i];
+      mote.age+=dt;mote.wakeAge+=dt;
+      if(mote.spent||(!mote.stored&&mote.age>=mote.life)){
+        P3.followingDust.splice(i,1);continue;
+      }
+      if(mote.wakeAge>=.067){
+        mote.wake.unshift({x:mote.x,y:mote.y});
+        if(mote.wake.length>3)mote.wake.pop();
+        mote.wakeAge=0;
+      }
+      if(mote.seedIndex!==null){
+        var target=bloomSeedPosition(mote.seedIndex);
+        var t=easeInOutCubic(clamp((P3.clock-mote.seedAt)/.41,0,1));
+        var bend=Math.sin(t*Math.PI)*Math.sin(mote.phase)*25;
+        mote.x=lerp(mote.seedFromX,target.x,t)+bend;
+        mote.y=lerp(mote.seedFromY,target.y,t)-Math.sin(t*Math.PI)*18;
+      }else{
+        var swim=mote.phase+mote.age*mote.speed;
+        var spread=mote.radius*(.83+.22*Math.sin(mote.age*.94+mote.phase));
+        var tx=P3.leader.x+spread*(Math.cos(swim)+.28*Math.sin(swim*1.71+.4));
+        var ty=P3.leader.y+spread*(.61*Math.sin(swim*1.28)+.25*Math.cos(mote.age*1.16-mote.phase));
+        var damping=Math.exp(-dt*2.65);
+        mote.vx=clamp((mote.vx+(tx-mote.x)*dt*6.4)*damping,-320,320);
+        mote.vy=clamp((mote.vy+(ty-mote.y)*dt*6.4)*damping,-280,280);
+        mote.x+=mote.vx*dt;mote.y+=mote.vy*dt;
+      }
+    }
   }
   function updateBloomDust(dt,active,g) {
-    var b=bloomBounds();P3.eatCooldown=Math.max(0,P3.eatCooldown-dt);
+    var b=bloomBounds(),point={};P3.eatCooldown=Math.max(0,P3.eatCooldown-dt);
     // 水流光尘追加在末尾，优先于普通光尘使用本次吸收机会。
     for(var i=P3.dust.length-1;i>=0;i--){
       var d=P3.dust[i];
-      var inCurrent=d.currentIndex!==null, arriving=false;
+      var inCurrent=d.wave!==null;
       if(inCurrent){
-        var index=d.currentIndex,age=P3.chargeTime-BLOOM_CURRENT_START-index*.29;
-        var travel=clamp(age/2.65,0,1),t=easeInOutCubic(travel);
-        var target=bloomFlowPoint(b,t,Math.sin(index*2.39996)*.66,P3.clock);
-        var angle=index*2.39996;
-        target.x+=Math.cos(angle)*Math.min(66,b.x*.15)*travel;
-        target.y+=Math.sin(angle)*Math.min(62,b.y*.21)*travel;
-        d.hidden=age<0;arriving=travel<1;
-        if(arriving){d.x=target.x;d.y=target.y;}
-        else if(active){
-          d.x+=(target.x-d.x)*dt*.65;
-          d.y+=(target.y-d.y+Math.sin(P3.chargeTime*2+d.phase)*10)*dt*.65;
+        var age=P3.current.time-d.wave.start-d.flow.delay;
+        if(age>=d.flow.life||P3.current.tail>=BLOOM_WAVE_TAIL){P3.dust.splice(i,1);continue;}
+        if(age<=0)continue;
+        bloomWavePoint(d.wave,d.flow,age,b,point);
+        if(d.flowX==null){d.x=point.x;d.y=point.y;}
+        else{
+          d.x+=point.x-d.flowX+(point.x-d.x)*dt*.62;
+          d.y+=point.y-d.flowY+(point.y-d.y)*dt*.62;
         }
+        d.flowX=point.x;d.flowY=point.y;
+        d.opacity=clamp(age/.8,0,1)*clamp((d.flow.life-age)/1.05,0,1)*
+          (1-P3.current.tail/BLOOM_WAVE_TAIL);
       }else{
         d.x+=(d.vx+Math.sin(P3.clock+d.phase)*5)*dt;d.y+=d.vy*dt;
       }
-      if(active&&d.edible&&P3.collected<BLOOM_DUST_LIMIT){
-        if(arriving)continue;
+      if(active&&d.edible&&d.opacity>.36){
         var reach=inCurrent?132:103;
         var nearest=Math.hypot(P3.leader.x-d.x,P3.leader.y-d.y);
         var eater=nearest<reach?{wx:P3.leader.x,wy:P3.leader.y}:null,flameTakes=true;
@@ -2223,6 +2264,8 @@
           var entry=flameTakes?(inCurrent?83:62):19;
           if(Math.hypot(eater.wx-d.x,eater.wy-d.y)<entry&&P3.eatCooldown<=0){
             collectBloomDust(d);
+            if(inCurrent){P3.dust.splice(i,1);continue;}
+            Object.assign(d,seedBloomDust(true,true));
           }
         }
       }
@@ -2248,8 +2291,7 @@
     var extra=Math.floor(bonus/seedCount)+(index<bonus%seedCount?1:0);
     var marks=P3.chargeMarks.filter(function(mark){return mark.seedIndex===null;}).slice(0,extra);
     marks.forEach(function(mark){
-      var from=bloomChargePosition(mark);
-      mark.x=from.x;mark.y=from.y;mark.seedIndex=index;mark.arrivedAt=P3.clock;
+      mark.seedFromX=mark.x;mark.seedFromY=mark.y;mark.seedIndex=index;mark.seedAt=P3.clock;
     });
     P3.births.push({remaining:BLOOM_SEED_BASE+extra,seedIndex:index,bonus:extra,marks:marks});
     bloomRing(pos.x,pos.y,P3.mixedColor,'seed');bloomSound('seed',index);P3.pulse=1;
@@ -2299,12 +2341,10 @@
     P3.camera.x+=(tx-P3.camera.x)*(1-Math.exp(-dt*.8));P3.camera.y+=(ty-P3.camera.y)*(1-Math.exp(-dt*.8));
     P3.frameShift={x:(oldX-P3.camera.x)*p2Unit(),y:(oldY-P3.camera.y)*p2Unit()};
 
-    if(P3.beat===1&&active){
-      P3.chargeTime=Math.min(BLOOM_CHARGE_SECONDS,P3.chargeTime+dt);
-      updateBloomCurrent();
-    }
+    if(P3.beat===1&&active)P3.chargeTime=Math.min(BLOOM_CHARGE_SECONDS,P3.chargeTime+dt);
+    updateBloomCurrent(dt);
     updateBloomDust(dt,P3.beat===1&&active,g);
-    while(P3.captures.length&&P3.clock-P3.captures[0].startedAt>=BLOOM_CAPTURE_SECONDS)P3.captures.shift();
+    updateBloomFollowingDust(dt);
     if(P3.merging)P3.split=Math.max(0,P3.split-dt*(P3.mergeStyle==='surge'?1.2:.75));
     spirits.forEach(function(s){updateBloomSpirit(s,dt);});
     var centers=bloomCentroids(),separation=Math.hypot(centers[0].x-centers[1].x,centers[0].y-centers[1].y);
@@ -2341,11 +2381,8 @@
   function updateBloomHud(active) {
     var cue='',progress='';
     if(P3.beat===1){
-      var side=P3.current&&P3.current.side>0?'右':'左';
-      cue=P3.collected>=BLOOM_DUST_LIMIT?'蓄光已满，倒计时结束后开始共鸣':
-        P3.chargeTime>=BLOOM_CURRENT_END?'水流渐缓，收集身边的光尘':
-        P3.chargeTime>=BLOOM_CURRENT_START?'向'+side+'跟随水流，亮青光尘算两份':
-        P3.current?'一股水流正向'+side+'聚拢光尘':'带火种靠近浅蓝光尘，张开手掌可加快吸收';
+      cue=P3.collected>=BLOOM_DUST_LIMIT?'蓄光已满，可以和光群一起随浪游动':
+        P3.current?'跟着浪花收集光尘，亮青色算两份':'带火种靠近浅蓝光尘，张开手掌可加快吸收';
       progress='蓄光 '+P3.collected+' / '+BLOOM_DUST_LIMIT+' · 余 '+Math.ceil(Math.max(0,BLOOM_CHARGE_SECONDS-P3.chargeTime))+' 秒';
     }else if(P3.beat===2){
       var lights=P3.startCount<2?'两道光带':'两群微光';
@@ -2462,84 +2499,50 @@
     p.fill(189,bright?252:230,bright?224:255,220*a);p.circle(x,y,1.7*r);
     p.fill(238,255,248,198*a);p.circle(x,y,.82*r);
   }
-  function bloomCapturePosition(capture,t) {
-    var follow=easeInOutCubic(clamp(t*1.6,0,1));
-    var angle=capture.angle+capture.direction*(Math.PI*1.65)*t;
-    var radius=capture.radius*(1-Math.pow(t,1.7));
-    // 火种移动时，旋线的中心也一同跟随。
-    var x=lerp(capture.x-Math.cos(capture.angle)*capture.radius,P3.leader.x,follow);
-    var y=lerp(capture.y-Math.sin(capture.angle)*capture.radius*.73,P3.leader.y,follow);
-    return bloomScreen(x+Math.cos(angle)*radius,y+Math.sin(angle)*radius*.73);
-  }
-  function drawBloomCaptures(p,u,fade) {
-    P3.captures.forEach(function(capture){
-      var progress=clamp((P3.clock-capture.startedAt)/BLOOM_CAPTURE_SECONDS,0,1);
-      var start=Math.max(0,progress-.27),q=bloomCapturePosition(capture,progress);
-      var bright=capture.value===2,opacity=(1-clamp((progress-.78)/.22,0,1))*fade;
-      if(progress>0){
-        var water=p.drawingContext,back=bloomCapturePosition(capture,start);
-        var tail=water.createLinearGradient(back.x,back.y,q.x,q.y);
-        tail.addColorStop(0,'rgba(156,229,244,0)');
-        tail.addColorStop(1,bright?'rgba(174,246,221,.64)':'rgba(170,228,255,.53)');
-        water.save();water.globalAlpha=opacity;water.lineCap='round';water.strokeStyle=tail;
-        water.lineWidth=Math.max(.75,u*1.55);water.beginPath();water.moveTo(back.x,back.y);
-        for(var i=1;i<=14;i++){
-          var point=bloomCapturePosition(capture,lerp(start,progress,i/14));
-          water.lineTo(point.x,point.y);
-        }
-        water.stroke();water.restore();
-      }
-      drawBloomMote(p,q.x,q.y,Math.max(1.65,u*(bright?4.1:3.2)),opacity,bright);
+  function drawBloomFollowingDust(p,u,fade) {
+    P3.followingDust.forEach(function(mote){
+      if(mote.spent)return;
+      var timeFade=mote.stored?1:clamp((mote.life-mote.age)/.74,0,1);
+      var opacity=fade*timeFade*(.74+.16*Math.sin(P3.clock*3+mote.phase));
+      var q=bloomScreen(mote.x,mote.y),bright=mote.bright||mote.stored;
+      var r=Math.max(1.65,u*(bright?3.3:2.7));
+      p.noStroke();
+      mote.wake.forEach(function(old,i){
+        var s=bloomScreen(old.x,old.y);
+        p.fill(151,230,221,82*opacity/(i+1));
+        p.circle(s.x,s.y,r*(1.24-i*.27));
+      });
+      drawBloomMote(p,q.x,q.y,r,opacity,bright);
     });
   }
-  function drawBloomCurrent(p,u,fade) {
-    var elapsed=P3.chargeTime;
-    if(P3.beat!==1||!P3.current||elapsed>=BLOOM_CURRENT_END)return;
-    var b=bloomBounds(),time=P3.clock,water=p.drawingContext;
-    var start=-.31,end=1.27,steps=36;
-    var arrival=clamp((elapsed-BLOOM_CURRENT_NOTICE)/1.1,0,1);
-    var fadeOut=clamp((BLOOM_CURRENT_END-elapsed)/2.4,0,1);
-    var flow=lerp(.46,1,clamp((elapsed-BLOOM_CURRENT_START)/1.3,0,1));
-    var strength=arrival*fadeOut*flow*fade;
-    function point(t,lane){
-      var world=bloomFlowPoint(b,t,lane,time);
-      return bloomScreen(world.x,world.y);
+  function drawBloomWater(p,u,fade) {
+    var water=p.drawingContext,clock=P3.clock,current=P3.current;
+    var wind=current?current.side*Math.max(0,current.time-BLOOM_WAVE_TIMES[0])*.012:0;
+    var cameraX=(900-P3.camera.x)*u*.21,cameraY=(560-P3.camera.y)*u*.21;
+    water.save();water.fillStyle='#b0ddef';
+    P3.seaSnow.forEach(function(mote){
+      var x=(mote.x+clock*.007+wind+Math.sin(clock*.55+mote.phase)*.022+2)%1;
+      var y=(mote.y+clock*mote.speed+Math.sin(clock*.83+mote.phase)*.027+2)%1;
+      var edge=clamp(Math.min(x,1-x,y,1-y)*13,0,1);
+      water.globalAlpha=fade*mote.opacity*edge;
+      water.beginPath();water.arc(x*W+cameraX,y*H+cameraY,Math.max(.53,mote.size*u),0,Math.PI*2);water.fill();
+    });
+    if(current&&current.tail<BLOOM_WAVE_TAIL){
+      var strength=fade*(1-easeInOutCubic(current.tail/BLOOM_WAVE_TAIL)),b=bloomBounds(),point={};
+      var center=bloomScreen(900,560);
+      water.fillStyle='#c0e9f6';
+      current.waves.forEach(function(wave){
+        wave.foam.forEach(function(mote){
+          var age=current.time-wave.start-mote.delay;
+          if(age<=0||age>=mote.life)return;
+          bloomWavePoint(wave,mote,age,b,point);
+          var x=center.x+(point.x-900)*u,y=center.y+(point.y-560)*u;
+          var life=clamp(age/.85,0,1)*clamp((mote.life-age)/1.75,0,1);
+          water.globalAlpha=strength*mote.opacity*life;
+          water.beginPath();water.arc(x,y,Math.max(.59,mote.size*u),0,Math.PI*2);water.fill();
+        });
+      });
     }
-    function trace(lane,edge,reversed) {
-      for(var i=0;i<=steps;i++){
-        var fraction=reversed?1-i/steps:i/steps,t=lerp(start,end,fraction);
-        var thickness=edge*(.60+.40*Math.sin(t*8.8-time*1.6+lane));
-        var q=point(t,lane+thickness);
-        if(!i&&!reversed)water.moveTo(q.x,q.y);else water.lineTo(q.x,q.y);
-      }
-    }
-    var a=point(start,0),z=point(end,0);
-    var mist=water.createLinearGradient(a.x,a.y,z.x,z.y);
-    mist.addColorStop(0,'rgba(160,229,246,0)');
-    mist.addColorStop(.22,'rgba(149,221,241,.075)');
-    mist.addColorStop(.64,'rgba(179,237,248,.13)');
-    mist.addColorStop(1,'rgba(160,229,246,0)');
-    var silk=water.createLinearGradient(a.x,a.y,z.x,z.y);
-    silk.addColorStop(0,'rgba(171,242,251,0)');
-    silk.addColorStop(.19,'rgba(174,238,251,.15)');
-    silk.addColorStop(.65+.14*Math.sin(time*1.1),'rgba(190,245,255,.39)');
-    silk.addColorStop(1,'rgba(170,239,252,0)');
-    water.save();water.globalAlpha=strength;water.fillStyle=mist;
-    [-.79,.17,.87].forEach(function(lane){
-      water.beginPath();trace(lane,.42,false);trace(lane,-.42,true);water.closePath();water.fill();
-    });
-    water.strokeStyle=silk;water.lineCap='round';
-    [-1.18,-.97,-.81,-.56,-.24,.02,.23,.38,.61,.89,1.19].forEach(function(lane,i){
-      water.lineWidth=Math.max(.44,u*(i%4===0?1.25:.65));
-      water.beginPath();trace(lane,0,false);water.stroke();
-    });
-    water.fillStyle='#c4edf5';
-    P3.flowMotes.forEach(function(mote){
-      var travel=(mote.along+time*mote.speed)%1;
-      var q=point(lerp(start,end,travel),mote.lane+.11*Math.sin(time*1.2+mote.phase));
-      water.globalAlpha=mote.opacity*strength*Math.pow(Math.sin(travel*Math.PI),.7);
-      water.beginPath();water.arc(q.x,q.y,Math.max(.48,mote.size*u),0,Math.PI*2);water.fill();
-    });
     water.restore();
   }
 
@@ -2551,12 +2554,12 @@
     }
     var p=bloomFx;p.clear();p.push();p.scale(scale);p.blendMode(bloomP5.ADD);
     var fade=easeInOutCubic(bloomMix),u=p2Unit(),dustFade=fade*(P3.beat===4?1-P3.completion:1);
-    drawBloomCurrent(p,u,fade);
+    drawBloomWater(p,u,dustFade);
     P3.dust.forEach(function(d){
-      if(d.hidden)return;
+      if(d.opacity<=0)return;
       var s=bloomScreen(d.x,d.y),r=d.size*Math.max(.6,u);
-      if(d.edible&&P3.beat===1){
-        var bright=d.value===2,glow=(.76+.24*Math.sin(P3.clock*2+d.phase))*dustFade;
+      if(d.edible&&(P3.beat===1||d.wave)){
+        var bright=d.value===2,glow=(.76+.24*Math.sin(P3.clock*2+d.phase))*dustFade*d.opacity;
         drawBloomMote(p,s.x,s.y,bright?Math.max(2.25,r*1.7):Math.max(1.1,r*.91),glow,bright);
         return;
       }
@@ -2566,28 +2569,7 @@
     });
 
     var center=bloomScreen(P3.leader.x,P3.leader.y);
-    drawBloomCaptures(p,u,fade);
-    P3.chargeMarks.forEach(function(mark){
-      if(mark.spent||P3.clock<mark.arrivedAt)return;
-      var pos=bloomChargePosition(mark),q=bloomScreen(pos.x,pos.y);
-      drawBloomMote(p,q.x,q.y,Math.max(1.7,2.9*u),fade*(.64+.14*Math.sin(P3.clock*3+mark.slot)),true);
-    });
-    if(P3.beat===1&&P3.collected>0){
-      var chargeRadius=(37+P3.pulse*4)*u;
-      p.noFill();p.strokeWeight(Math.max(1,1.4*u));p.stroke(153,221,250,115*fade);
-      p.arc(center.x,center.y,chargeRadius*2,chargeRadius*2,-Math.PI/2,-Math.PI/2+2*Math.PI*Math.min(.999,P3.collected/BLOOM_DUST_LIMIT));
-    }
-    if(P3.beat===1&&P3.vortex>.02){
-      p.noFill();p.strokeWeight(Math.max(.6,u));
-      for(var k=0;k<4;k++){
-        p.stroke(120,201,242,37*P3.vortex*fade);p.beginShape();
-        for(var j=0;j<=32;j++){
-          var a=j/32*Math.PI*2+P3.clock*(P3.turn||1)*.6+k*Math.PI/2;
-          var r=(20+j/32*P3.vortexRadius*.8)*u;
-          p.vertex(center.x+Math.cos(a)*r,center.y+Math.sin(a)*r*.75);
-        }p.endShape();
-      }
-    }
+    drawBloomFollowingDust(p,u,fade);
     if(P3.beat===2&&!P3.fusion&&P3.centers&&P3.startCount<2){
       P3.centers.forEach(function(c,i){
         var q=bloomScreen(c.x,c.y),color=P3_PALETTE[i?2:0],side=i?1:-1;
