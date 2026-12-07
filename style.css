@@ -71,8 +71,14 @@ body {
 .bgm-toggle:focus-visible, .bloom-sound:focus-visible {
   outline: 2px solid #b9def2; outline-offset: 3px;
 }
-.herd-hud[data-phase="3"] .herd-progress { opacity: .65; }
-.herd-hud[data-phase="3"] .herd-cue { bottom: max(14%,calc(env(safe-area-inset-bottom) + 60px)); }
+.herd-hud[data-phase="3"] { color: #e6f4ff; text-shadow: 0 1px 7px #102c4d, 0 1px 2px #102c4d; }
+.herd-hud[data-phase="3"] .herd-chapter { opacity: .82; }
+.herd-hud[data-phase="3"] .herd-progress {
+  max-width: 48%; text-align: right; opacity: 1; line-height: 1.6; letter-spacing: .09em;
+}
+.herd-hud[data-phase="3"] .herd-cue {
+  bottom: max(14%,calc(env(safe-area-inset-bottom) + 60px)); color: #e5f5ff;
+}
 .camera-status[hidden], #camera-retry[hidden] { display: none; }
 .camera-status {
   position: fixed;
