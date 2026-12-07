@@ -2654,6 +2654,9 @@
   var ascensionAction=document.getElementById('ascension-action');
   var ascensionContinue=document.getElementById('ascension-continue');
   var ascensionHold=document.getElementById('ascension-hold');
+  var ascensionInkTargets=[herdHud.querySelector('.herd-heading'),herdProgress,herdCue,
+    document.getElementById('mic-feedback'),document.getElementById('ascension-mic'),ascensionAction];
+  var ascensionInkSample=null,nextAscensionInkAt=0,ascensionInkReadBlocked=false;
 
   function resetPhase4() {
     P4={beat:0,clock:0,beatClock:0,blend:0,charge:0,palm:null,palmAt:-1,hands:[],
@@ -2666,6 +2669,8 @@
     document.getElementById('journey-ending').style.opacity='';
     document.getElementById('ascension-mic').hidden=true;
     ascensionAction.hidden=true;ascensionHold.hidden=true;ascensionHold.value=0;
+    nextAscensionInkAt=0;
+    ascensionInkTargets.forEach(function(target){delete target.dataset.ascensionInk;});
     document.body.dataset.ending='false';
   }
   function initPhase4Art(force) {
@@ -3009,6 +3014,50 @@
       var zoom=1+P4.blend*.06;
       ctx.drawImage(ascensionBackdrop,W*(1-zoom)/2,P4.blend*H*.032,W*zoom,H*zoom);ctx.restore();
     }
+  }
+  function updateAscensionInk(now) {
+    if(P4.beat===4||now<nextAscensionInkAt)return;
+    nextAscensionInkAt=now+180;
+    var columns=80,rows=48,pixels=null,bounds=canvas.getBoundingClientRect();
+    if(!bounds.width||!bounds.height)return;
+    if(!ascensionInkReadBlocked){
+      if(!ascensionInkSample){
+        var sample=document.createElement('canvas');sample.width=columns;sample.height=rows;
+        ascensionInkSample=sample.getContext('2d',{willReadFrequently:true});
+      }
+      try{
+        ascensionInkSample.drawImage(canvas,0,0,columns,rows);
+        pixels=ascensionInkSample.getImageData(0,0,columns,rows).data;
+      }catch(_){ascensionInkReadBlocked=true;}
+    }
+    function linear(value){
+      var srgb=value/255;
+      return srgb<=.04045?srgb/12.92:Math.pow((srgb+.055)/1.055,2.4);
+    }
+    ascensionInkTargets.forEach(function(target){
+      var rect=target.getBoundingClientRect();
+      if(!rect.width||!rect.height)return;
+      var light;
+      if(pixels){
+        var x0=clamp(Math.floor((rect.left-bounds.left)*columns/bounds.width),0,columns-1);
+        var y0=clamp(Math.floor((rect.top-bounds.top)*rows/bounds.height),0,rows-1);
+        var x1=clamp(Math.ceil((rect.right-bounds.left)*columns/bounds.width),x0+1,columns);
+        var y1=clamp(Math.ceil((rect.bottom-bounds.top)*rows/bounds.height),y0+1,rows);
+        var luminance=0;
+        for(var y=y0;y<y1;y++)for(var x=x0;x<x1;x++){
+          var i=(y*columns+x)*4;
+          luminance+=.2126*linear(pixels[i])+.7152*linear(pixels[i+1])+.0722*linear(pixels[i+2]);
+        }
+        // 两个阈值留出缓冲，避免视差经过明暗交界时文字反复跳色。
+        var threshold=target.dataset.ascensionInk==='light'?.225:.185;
+        light=luminance/((x1-x0)*(y1-y0))<threshold;
+      }else{
+        var atBottom=rect.top>=bounds.top+bounds.height*.65;
+        light=atBottom&&(P4.blend<.48||(rect.left<bounds.left+bounds.width*.15&&P4.ascent<.5));
+      }
+      var ink=light?'light':'dark';
+      if(target.dataset.ascensionInk!==ink)target.dataset.ascensionInk=ink;
+    });
   }
   function drawAscensionReflections(p,fade) {
     var surface=p.drawingContext,y=ascensionHorizon(),u=p2Unit();
@@ -3784,6 +3833,7 @@
     drawFarReefs();
     drawBloomEnvironment();
     drawAscensionEnvironment();
+    if(scene===SCENE.ASCEND)updateAscensionInk(now);
 
     // 粒子层（沉睡光点 = 中景尘埃；阶段一中被逐个唤醒转化为光灵；
     // 阶段二随世界流速视差滚动，提供空间纵深参照）
