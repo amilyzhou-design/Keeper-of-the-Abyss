@@ -239,7 +239,7 @@
     if(scene===SCENE.ASCEND){
       var ep=ascensionScreen(P4.leader.x,P4.leader.y);
       ember.x=ep.x;ember.y=ep.y;ember.speed=0;
-      ember.scale+=(.45-ember.scale)*(1-Math.exp(-dt));
+      ember.scale+=(.36-ember.scale)*(1-Math.exp(-dt*2));
       ember.alpha=P4.beat===4?1-clamp(P4.beatClock/3,0,1):1;return;
     }
     if (scene === SCENE.BLOOM) {
@@ -353,7 +353,8 @@
       var pr = Math.min(W, H) * (pinching ? 0.026 : 0.042) * br;
       var col = pinching ? [255,226,170] : [255,240,208];
       var pa = master * (pinching ? 0.42 : 0.28);
-      drawSoftEmberGlow(ctx,pos.x,pos.y,pr*2.2,col,pa);
+      drawSoftEmberGlow(ctx,pos.x,pos.y,pr*(scene===SCENE.ASCEND?1.45:2.2),col,
+        pa*(scene===SCENE.ASCEND?.46:1));
     } else if (haloR > 0.5) {
       // 外层暖光晕（仪式 / 点亮演出）
       var g = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, haloR);
@@ -2638,22 +2639,32 @@
      ============================================ */
   var P4={},P4Art={images:{},ready:false,loading:false,error:null};
   var ascensionBackdrop=null;
-  var P4_FILES={base:'assets/images/p4_base.webp',far:'assets/images/p4_far.webp',
-    mid:'assets/images/p4_mid.webp',front:'assets/images/p4_foreground.webp',surface:'assets/images/p4_surface.webp'};
+  var P4_FILES={base:'assets/images/p4_dawn_water.webp',far:'assets/images/p4_dawn_far.webp',
+    mid:'assets/images/p4_dawn_mid.webp',front:'assets/images/p3_tide_frame.webp',surface:'assets/images/p4_dawn_surface.webp'};
   var ascentMic={token:0,status:'off',stream:null,context:null,source:null,analyser:null,
     samples:null,noise:.003,lastClap:-10};
-  var P4_PALM_HOLD=1.05;
+  var P4_PALM_HOLD=.85;
+  var P4_WAVES=[
+    {landing:.40,bend:-.13,spread:31,duration:2.4,color:[174,231,254]},
+    {landing:.64,bend:.19,spread:54,duration:2.9,color:[173,249,226]},
+    {landing:.27,bend:.24,spread:75,duration:3.45,color:[205,212,255]},
+    {landing:.76,bend:-.09,spread:99,duration:3.9,color:[255,224,178]}
+  ];
+  var ascensionAction=document.getElementById('ascension-action');
+  var ascensionContinue=document.getElementById('ascension-continue');
+  var ascensionHold=document.getElementById('ascension-hold');
 
   function resetPhase4() {
     P4={beat:0,clock:0,beatClock:0,blend:0,charge:0,palm:null,palmAt:-1,hands:[],
-      waves:0,armed:false,cooldown:0,
-      ascent:0,surface:0,finalHold:0,clap:false,finishReason:null,rings:[],stats:null,
+      waves:0,arrived:0,packets:[],motes:[],armed:false,cooldown:0,missingFor:0,
+      ascent:0,surface:0,finalHold:0,lastHigh:-10,finishReason:null,stats:null,
       clapAge:10,camera:{x:900,y:560},startCamera:{x:900,y:560},nest:{x:900,y:800},
       startNest:{x:900,y:800},leader:{x:900,y:800},frameShift:{x:0,y:0}};
     ascensionBackdrop=null;
     document.getElementById('journey-ending').hidden=true;
     document.getElementById('journey-ending').style.opacity='';
     document.getElementById('ascension-mic').hidden=true;
+    ascensionAction.hidden=true;ascensionHold.hidden=true;ascensionHold.value=0;
     document.body.dataset.ending='false';
   }
   function initPhase4Art(force) {
@@ -2667,7 +2678,12 @@
       });
     }));
     Promise.all([images,loadBloomRuntime()]).then(function(results){
-      results[0].forEach(function(row){P4Art.images[row[0]]=row[1];});
+      results[0].forEach(function(row){
+        var key=row[0],image=row[1];
+        if(key==='far')image=prepareP2Silhouette(image,[141,165,199],.82,[154,193,216]);
+        else if(key==='mid')image=prepareP2Silhouette(image,[85,127,165],.91);
+        P4Art.images[key]=image;
+      });
       P4Art.ready=true;P4Art.loading=false;P4Art.error=null;
       if(scene===SCENE.BLOOM&&P3.beat===4)document.getElementById('journey-status').hidden=true;
     }).catch(function(error){P4Art.loading=false;P4Art.error=error;console.warn('终章素材加载失败',error);});
@@ -2682,9 +2698,8 @@
   function setAscensionBeat(beat) {
     P4.beat=beat;P4.beatClock=0;P4.finalHold=0;
     herdHud.dataset.beat=String(beat);
-    herdTitle.textContent=['','蓄势盘旋','送光回家','点亮深渊','牧光者回响'][beat];
-    if(beat===2){resetAscensionPush();P4.cooldown=.35;}
-    if(beat===3)P4.pendingClapUntil=0;
+    herdTitle.textContent=['','送光回家','送光回家','点亮海面','牧光者回响'][beat];
+    if(beat===3){P4.lastHigh=-10;P4.pendingClapUntil=0;}
   }
   function enterAscension() {
     if(scene!==SCENE.BLOOM||!P4Art.ready||!bloomP5)return;
@@ -2698,8 +2713,11 @@
     P4.leader={x:P3.leader.x,y:P3.leader.y};
     spirits.forEach(function(s){
       s.ascendWave=null;s.ascentAge=0;s.ascended=false;s.ascendAlpha=1;s.ascendStretch=0;
+      s.ascendWarm=s.bloomBornAt!=null;
       s.shadowDim=1;projectAscensionSpirit(s);
     });
+    for(var i=0;i<215;i++)P4.motes.push({x:rand(0,1),y:rand(0,1),rate:rand(.046,.14),
+      phase:rand(0,Math.PI*2),size:rand(.65,2.05),alpha:rand(.17,.63)});
     bloomBackdrop=null;bloomExitRocks=null;P2.scrollVX=0;
     scene=SCENE.ASCEND;sceneClock=0;
     herdHud.hidden=false;herdHud.dataset.phase='4';herdHud.classList.remove('quiet');
@@ -2708,19 +2726,18 @@
     document.getElementById('ascension-mic').hidden=false;
     document.getElementById('bloom-sound').textContent=bloomAudioEnabled?'旅程声音：开':'旅程声音：关';
     setAscensionBeat(1);
-    enableAscensionMic();
     updateAscensionHud(false);
   }
   function ascensionPalmDistance(track,palm) {
     return Math.hypot((track.x-palm.x)*2,track.y-palm.y);
   }
   function ascensionHands(now) {
-    var tracks=P4.hands.filter(function(track){return now-track.at<=.38;});
+    var tracks=P4.hands.filter(function(track){return now-track.at<=.51;});
     var primary=P4.palm;
-    if(hand.present&&primary&&now-primary.at<=.24&&primary.at!==P4.palmAt){
+    if(hand.present&&primary&&now-primary.at<=.32&&primary.at!==P4.palmAt){
       P4.palmAt=primary.at;
       var palms=[primary],secondary=hand.secondary;
-      if(secondary&&now-secondary.at<=.29)palms.push({x:secondary.x/W,y:secondary.y/H,at:primary.at});
+      if(secondary&&now-secondary.at<=.32)palms.push({x:secondary.x/W,y:secondary.y/H,at:primary.at});
       // 两只手各自累积动作。检测顺序改变时，按最近的位置重新对应。
       if(tracks.length===2){
         var direct=ascensionPalmDistance(tracks[0],palms[0]);
@@ -2732,50 +2749,60 @@
       }
       palms.forEach(function(palm,i){
         var track=tracks[i];
-        if(!track||ascensionPalmDistance(track,palm)>.48)track={chargeBase:palm.y,topY:palm.y,lowY:null,pushAt:null,checkedAt:-1,canArmAtRest:true};
-        track.x=palm.x;track.y=palm.y;track.at=palm.at;
+        if(!track||ascensionPalmDistance(track,palm)>.56){
+          track={x:palm.x,y:palm.y,chargeBase:palm.y,topY:palm.y,lowY:null,pushAt:null,checkedAt:-1,highFor:0};
+        }
+        track.x=palm.x;track.y=lerp(track.y,palm.y,.68);track.at=palm.at;
         track.chargeBase=Math.max(track.chargeBase,palm.y);
         tracks[i]=track;
       });
     }
     P4.hands=tracks;
-    return tracks.filter(function(track){return now-track.at<=.24;});
+    return tracks.filter(function(track){return now-track.at<=.32;});
   }
   function resetAscensionPush() {
     P4.armed=false;
     P4.hands.forEach(function(track){
       track.topY=track.y;track.lowY=null;track.pushAt=null;track.checkedAt=track.at;
-      track.canArmAtRest=P4.waves===0;
     });
   }
-  function updateAscensionPush(tracks) {
+  function updateAscensionPush(tracks,dt) {
+    var first=P4.waves===0;
     P4.armed=false;
     for(var i=0;i<tracks.length;i++){
       var track=tracks[i];
+      track.highFor=first&&track.y<.49?track.highFor+dt:0;
       if(track.checkedAt!==track.at){
         track.checkedAt=track.at;
         if(track.lowY===null){
           track.topY=Math.min(track.topY,track.y);
-          if((track.canArmAtRest&&track.y>=.50)||track.y-track.topY>=.055)track.lowY=track.y;
+          if(first||track.y-track.topY>=.041||track.y>.67)track.lowY=track.y;
         }
         if(track.lowY!==null){
           track.lowY=Math.max(track.lowY,track.y);
           var lift=track.lowY-track.y;
-          if(lift>=.085){
+          if(lift>=.058){
             if(track.pushAt===null)track.pushAt=track.at;
-            if(P4.cooldown<=0&&(track.at-track.pushAt>=.045||lift>=.14)){
+            if(P4.cooldown<=0&&(track.at-track.pushAt>=.037||lift>=.10)){
               launchAscensionWave();return;
             }
-          }else if(lift<.06)track.pushAt=null;
+          }else if(lift<.036)track.pushAt=null;
         }
       }
+      if(first&&track.highFor>=.43){launchAscensionWave();return;}
       P4.armed=P4.armed||track.lowY!==null;
     }
   }
-  function ascensionSound(index,finale) {
+  function ascensionTide() {
+    if(P4.waves!==1&&P4.waves!==2)return 0;
+    var age=P4.clock-P4.packets[P4.waves-1].sentAt;
+    return Math.pow(.5-.5*Math.cos(age*2*Math.PI/3.2),1.55);
+  }
+  function ascensionSound(index,finale,boosted) {
     if(!bloomAudioEnabled||!bloomAudio||bloomAudio.state!=='running')return;
     var base=[261.63,329.63,392,523.25][index%4],time=bloomAudio.currentTime;
-    [1,1.25,1.5,2].forEach(function(ratio,i){
+    var chord=boosted?[1,1.25,1.5,2,2.5,3]:[1,1.25,1.5,2];
+    chord.forEach(function(ratio,i){
       var osc=bloomAudio.createOscillator(),gain=bloomAudio.createGain(),at=time+i*.11;
       osc.type='sine';osc.frequency.value=base*ratio;
       gain.gain.setValueAtTime(0,at);gain.gain.linearRampToValueAtTime(finale?.018:.012,at+.04);
@@ -2785,38 +2812,58 @@
     });
   }
   function launchAscensionWave() {
-    if(P4.waves>=4)return;
+    if(P4.beat>2||P4.waves>=4||P4.cooldown>0||P4.blend<.33)return;
+    var index=P4.waves,profile=P4_WAVES[index],boosted=ascensionTide()>=.76;
     var waiting=spirits.filter(function(s){return s.ascendWave==null;});
-    if(!waiting.length)return;
-    var count=Math.ceil(waiting.length/(4-P4.waves));
-    waiting.slice(0,count).forEach(function(s){s.ascendWave=P4.waves;s.ascentAge=0;s.flash=.65;});
-    P4.waves++;resetAscensionPush();P4.cooldown=.45;
-    P4.rings.push({x:P4.nest.x,y:P4.nest.y,age:0,color:P3_PALETTE[(P4.waves-1)%4]});
-    ascensionSound(P4.waves-1,false);
+    var count=index===0?Math.ceil(waiting.length*.16):Math.ceil(waiting.length/(4-index));
+    var packet={sentAt:P4.clock,remaining:count,arrivedAt:null,boosted:boosted,warm:0};
+    waiting.slice(0,count).forEach(function(s,i){
+      s.ascendWave=index;s.ascentAge=0;s.flash=.51;
+      s.ascendFromX=s.wx;s.ascendFromY=s.wy;s.ascendOffset=rand(-1,1);
+      s.ascendDelay=i===0?0:rand(.05,index===3?.9:.44)*(boosted?.63:1);
+      s.ascendDuration=profile.duration*rand(.9,1.13)*(boosted?.81:1);
+      if(s.ascendWarm)packet.warm++;
+    });
+    P4.packets.push(packet);P4.waves++;resetAscensionPush();P4.cooldown=.47;
+    if(index===0)setAscensionBeat(2);
+    ascensionSound(index,false,boosted);
   }
-  function updateAscensionSpirit(s,dt,index) {
+  function ascensionHorizon() { return H*lerp(.21,.48,P4.ascent); }
+  function updateAscensionSpirit(s,dt) {
     if(s.ascended){projectAscensionSpirit(s);return;}
-    var vx,vy,pulse=P4.clapAge<2.6?Math.pow(Math.sin(Math.PI*clamp(P4.clapAge/2.6,0,1)),1.2):0;
-    if(s.ascendWave!=null){
+    var pulse=P4.clapAge<2.6?Math.pow(Math.sin(Math.PI*clamp(P4.clapAge/2.6,0,1)),1.2):0;
+    if(s.ascendWarm)s.bloomColor=mixRgb(s.bloomColor,[255,207,137],1-Math.exp(-dt*.8));
+    if(s.ascendWave!=null&&s.ascentAge>=s.ascendDelay){
       s.ascentAge+=dt;
-      var spread=Math.min(95,W/p2Unit()*.2);
-      var lane=900+Math.sin(index*2.4)*(spread+pulse*100)+Math.sin(s.ascentAge*1.3+s.wanderPh)*18;
-      vx=(lane-s.wx)*2.6;vy=-(210+Math.min(1,s.ascentAge/3)*230);
-      s.ascendStretch=clamp(s.ascentAge/3,0,1);
-      var above=P4.camera.y-s.wy,view=H/p2Unit();
-      s.ascendAlpha=1-clamp((above-view*.35)/(view*.27),0,1);
-      if(above>view*.64){s.ascended=true;s.ascendAlpha=0;}
+      var packet=P4.packets[s.ascendWave],profile=P4_WAVES[s.ascendWave],u=p2Unit();
+      var t=clamp((s.ascentAge-s.ascendDelay)/s.ascendDuration,0,1);
+      var rise=t*t*(2-t),arc=Math.sin(t*Math.PI),travel=Math.min(W/u,1200);
+      var targetX=P4.camera.x+(profile.landing-.5)*W/u+s.ascendOffset*profile.spread*.31;
+      var targetY=P4.camera.y+(ascensionHorizon()-H*.47)/u;
+      var spread=profile.spread*(packet.boosted?.55:1)*arc;
+      var nx=lerp(s.ascendFromX,targetX,rise)+(profile.bend*travel+spread*s.ascendOffset)*arc+
+        Math.sin(t*7+s.wanderPh)*14*arc;
+      var ny=lerp(s.ascendFromY,targetY,rise)-Math.sin(s.ascendOffset*2)*spread*.27;
+      if(dt>0){
+        s.wvx=(nx-s.wx)/dt;s.wvy=(ny-s.wy)/dt;
+        s.wx=nx;s.wy=ny;
+      }
+      s.ascendStretch=.3+.66*arc;s.ascendAlpha=1-clamp((t-.91)/.09,0,1);
+      if(t>=1){s.ascended=true;s.ascendAlpha=0;packet.remaining--;}
     }else{
-      var radius=(95+P4.charge*35+pulse*140)*s.orbitR,angle=s.orbitA+P4.clock*(.35+P4.charge*.85);
+      if(s.ascendWave!=null)s.ascentAge+=dt;
+      var radius=(139+P4.charge*38+pulse*140)*s.orbitR,angle=s.orbitA+P4.clock*(.35+P4.charge*.85);
       var tx=P4.nest.x+Math.cos(angle+s.wanderPh)*radius;
-      var ty=P4.nest.y+Math.sin(angle+s.wanderPh)*radius*.24;
-      vx=(tx-s.wx)*(P4.clapAge<3.4?5:2);vy=(ty-s.wy)*(P4.clapAge<3.4?5:2);
-      var depthLight=(1+P4.charge*.22)*(1+Math.sin(angle+s.wanderPh)*.12);
+      var ty=P4.nest.y+Math.sin(angle+s.wanderPh)*radius*.42+Math.sin(P4.clock*.9+s.wanderPh)*14;
+      var vx=(tx-s.wx)*(P4.clapAge<3.4?5:2),vy=(ty-s.wy)*(P4.clapAge<3.4?5:2);
+      var depthLight=(.83+P4.charge*.16)*(1+Math.sin(angle+s.wanderPh)*.15);
       s.bright+=(depthLight-s.bright)*(1-Math.exp(-dt*2));
+      var follow=1-Math.exp(-dt*(P4.clapAge<3.4?8:1.6));
+      s.wvx+=(vx-s.wvx)*follow;s.wvy+=(vy-s.wvy)*follow;
+      s.wx+=s.wvx*dt;s.wy+=s.wvy*dt;
+      if(s.ascendWave!=null){s.ascendFromX=s.wx;s.ascendFromY=s.wy;}
     }
-    var follow=1-Math.exp(-dt*(s.ascendWave==null?(P4.clapAge<3.4?8:1.6):2.2));
-    s.wvx+=(vx-s.wvx)*follow;s.wvy+=(vy-s.wvy)*follow;
-    s.wx+=s.wvx*dt;s.wy+=s.wvy*dt;s.bornT+=dt;s.flash=Math.max(0,s.flash-dt*1.1);
+    s.bornT+=dt;s.flash=Math.max(0,s.flash-dt*1.1);
     projectAscensionSpirit(s);
   }
   function finishAscension(reason) {
@@ -2825,8 +2872,10 @@
     var elapsed=Journey.startedAt?Math.max(0,Math.round(Journey.completedAt-Journey.startedAt)):0;
     P4.stats={awakened:Journey.woken,gaps:P2.passedGaps,shadows:P2.shadowCount,survivors:P3.startCount,hatched:P3.hatchedCount,
       population:spirits.length,seconds:elapsed,narrow:P2.route===1};
-    P4.finishReason=reason;setAscensionBeat(4);ascensionSound(3,true);stopAscensionMic();
+    P4.finishReason=reason;P4.finaleSurface=P4.surface;setAscensionBeat(4);
+    ascensionSound(3,true);stopAscensionMic();
     herdHud.hidden=true;document.getElementById('ascension-mic').hidden=true;
+    ascensionAction.hidden=true;ascensionHold.hidden=true;
     document.getElementById('ending-awakened').textContent=P4.stats.awakened+' 只';
     document.getElementById('ending-gaps').textContent=P4.stats.gaps+' 道';
     document.getElementById('ending-shadows').textContent=P4.stats.shadows+' 次';
@@ -2840,35 +2889,44 @@
     P4.clock+=dt;P4.beatClock+=dt;P4.blend=Math.min(1,P4.blend+dt/4.8);
     if(P4.blend===1)ascensionBackdrop=null;
     var now=performance.now()/1000;
-    var palms=P4.blend>.85?ascensionHands(now):[],active=dt>0&&palms.length>0;
+    var palms=P4.blend>=.33?ascensionHands(now):[],active=palms.length>0;
+    P4.missingFor=active?0:P4.missingFor+dt;
     P4.cooldown=Math.max(0,P4.cooldown-dt);
-    if(P4.beat===1&&active){
-      var raised=palms.some(function(palm){return palm.y<=.49||palm.chargeBase-palm.y>=.09;});
-      P4.charge=clamp(P4.charge+dt*(raised?1/1.1:-.65),0,1);
-      if(P4.charge>=1)setAscensionBeat(2);
-    }else if(P4.beat===2&&P4.waves<4&&dt>0){
-      updateAscensionPush(palms);
+    if(P4.beat<=2&&P4.waves<4&&dt>0){
+      updateAscensionPush(palms,dt);
+      P4.charge+=( (P4.armed?.48+ascensionTide()*.52:0)-P4.charge)*(1-Math.exp(-dt*4.5));
     }else if(P4.beat===3&&dt>0){
-      var high=palms.some(function(palm){return palm.y<=(P4.finalHold>0?.47:.43);});
-      P4.finalHold=high?P4.finalHold+dt:Math.max(0,P4.finalHold-dt*2);
+      var high=palms.some(function(palm){
+        return palm.y<=(P4.finalHold>0?.55:.51)||palm.chargeBase-palm.y>=(P4.finalHold>0?.057:.082);
+      });
+      if(high){P4.lastHigh=P4.clock;P4.finalHold+=dt;}
+      else if(P4.clock-P4.lastHigh>.19)P4.finalHold=Math.max(0,P4.finalHold-dt*1.65);
       if(P4.finalHold>=P4_PALM_HOLD)finishAscension('hands');
     }
-    var oldX=P4.camera.x,oldY=P4.camera.y;
-    P4.ascent+=(P4.waves/4-P4.ascent)*(1-Math.exp(-dt*.7));
+    var oldX=P4.camera.x,oldY=P4.camera.y,latest=P4.packets[P4.waves-1];
+    var rise=latest?easeOutCubic(clamp((P4.clock-latest.sentAt)/P4_WAVES[P4.waves-1].duration,0,1)):0;
+    var height=latest?(P4.waves-1+rise)/4:0;
+    P4.ascent+=(height-P4.ascent)*(1-Math.exp(-dt*.83));
     P4.camera.x+=(900-P4.camera.x)*(1-Math.exp(-dt*.5));
     P4.camera.y+=(P4.startCamera.y-P4.ascent*520-P4.camera.y)*(1-Math.exp(-dt*.7));
     P4.nest.x+=(900-P4.nest.x)*(1-Math.exp(-dt*.8));
     P4.nest.y=P4.startNest.y+(P4.camera.y-P4.startCamera.y);
-    P4.leader.x=P4.nest.x;P4.leader.y=P4.nest.y-P4.charge*16;
+    var seaGlow=P4.camera.y+(ascensionHorizon()-H*.47)/p2Unit()-18;
+    var focusY=P4.beat>=3?seaGlow:P4.nest.y-P4.charge*16;
+    P4.leader.x=P4.nest.x;P4.leader.y+=(focusY-P4.leader.y)*(1-Math.exp(-dt*3.2));
     P4.frameShift={x:(oldX-P4.camera.x)*p2Unit(),y:(oldY-P4.camera.y)*p2Unit()+dt*P4.ascent*9*p2Unit()};
-    spirits.forEach(function(s,i){updateAscensionSpirit(s,dt,i);});
-    P4.rings.forEach(function(r){r.age+=dt;});P4.rings=P4.rings.filter(function(r){return r.age<2.8;});
-    if(P4.beat===2&&P4.waves===4&&spirits.every(function(s){return s.ascended;}))setAscensionBeat(3);
+    spirits.forEach(function(s){updateAscensionSpirit(s,dt);});
+    P4.packets.forEach(function(packet,index){
+      if(packet.arrivedAt===null&&packet.remaining===0&&P4.clock-packet.sentAt>=P4_WAVES[index].duration*.76){
+        packet.arrivedAt=P4.clock;P4.arrived++;
+      }
+    });
+    if(P4.beat===2&&P4.arrived===4)setAscensionBeat(3);
     sampleAscensionMic();
     if(P4.beat===3&&P4.pendingClapUntil>performance.now()/1000&&P4.beatClock>.3)finishAscension('clap');
-    P4.clap=false;
+    if(P4.beat<4)P4.surface=.44*easeInOutCubic(clamp((P4.ascent-.36)/.64,0,1));
     if(P4.beat===4){
-      P4.surface=easeInOutCubic(clamp((P4.beatClock-.8)/4,0,1));
+      P4.surface=lerp(P4.finaleSurface,1,easeInOutCubic(clamp(P4.beatClock/3.6,0,1)));
       if(P4.beatClock>4.2){
         document.getElementById('journey-ending').hidden=false;
         document.getElementById('bloom-sound').hidden=true;document.body.dataset.ending='true';
@@ -2877,42 +2935,97 @@
     }else updateAscensionHud(active);
   }
   function updateAscensionHud(active) {
-    var cue,progress;
-    if(P4.beat===1){cue='抬起一只手，停一会儿，让星河蓄满光';progress='蓄光 '+Math.round(P4.charge*100)+'%';}
+    var cue,progress='送出 '+P4.waves+' / 4 · 抵达 '+P4.arrived+' / 4';
+    var ready=P4.blend>=.33;
+    if(P4.beat===1){cue='轻轻抬起一只手，送第一群光灵回家';}
     else if(P4.beat===2){
-      cue=P4.waves===4?'最后一波微光正在游向海面':P4.armed?'已看到掌心放低，用同一只手轻轻上推':'把一只手稍微放低，准备下一波送光';
-      progress='送光 '+P4.waves+' / 4';
+      var tide=P4.waves===1||P4.waves===2,last=P4.packets[P4.waves-1];
+      cue=P4.waves===4?'看最后一群光灵游向海面':
+        !P4.armed?'稍稍放低掌心，火种会带下一群光灵靠近':
+        tide?(ascensionTide()>=.76?'浪头到了，轻轻上推':'轻轻上推送光，也可以等浪头抬起'):
+        '轻轻上推，送最后一群光灵回家';
+      if(P4.clock-last.sentAt<.75)
+        cue=last.boosted?'赶上浪头，光群借潮上升':['','第一波微光已送出','第二波微光已送出','第三波微光已送出','最后一波微光已送出'][P4.waves];
     }else{
-      cue=ascentMic.status==='error'?'举起一只手到画面上半部，保持约一秒点亮海面':'拍一次手，或举起一只手到画面上半部并保持约一秒';
-      progress=P4.finalHold>0?'举手 '+Math.min(100,Math.round(P4.finalHold/P4_PALM_HOLD*100))+'%':'光灵已全部送达';
+      cue=ascentMic.status==='ready'?'举掌停留片刻，或拍一下手，点亮海面':'举起一只手，停留片刻点亮海面';
     }
-    if(P4.blend<.85)cue='海水渐亮，岩层正在身后退开…';
-    else if(!active&&!(P4.beat===2&&P4.waves===4)&&P4.beat!==3)cue='请将手掌放回画面，已经送出的微光会继续上升';
-    herdCue.textContent=cue;herdProgress.textContent=progress;
+    if(!ready)cue='微光随余浪向上，海水渐渐明亮';
+    else if(!active&&P4.missingFor>.6&&P4.waves<4)cue='把手掌放回画面，或点击送出微光';
+    if(herdCue.textContent!==cue)herdCue.textContent=cue;
+    if(herdProgress.textContent!==progress)herdProgress.textContent=progress;
+    ascensionAction.hidden=P4.beat!==3&&!(ready&&P4.waves<4&&P4.missingFor>.65);
+    ascensionHold.hidden=P4.beat!==3;
+    ascensionHold.value=clamp(P4.finalHold/P4_PALM_HOLD,0,1);
+    var action=P4.beat===3?'点亮海面':'送出微光';
+    if(ascensionContinue.textContent!==action)ascensionContinue.textContent=action;
   }
 
   function drawAscensionPlate(key,opacity,depth) {
     if(opacity<=.001)return;
-    var image=P4Art.images[key],u=p2Unit();
-    var zoom=depth>0&&W/H<.85?1.02:1.18;
-    var scale=Math.max(W/image.width,H/image.height)*zoom,w=image.width*scale,h=image.height*scale;
+    var image=P4Art.images[key],u=p2Unit(),horizon=ascensionHorizon();
+    var scale=Math.max(W/image.width,H/image.height),w=image.width*scale,h=image.height*scale;
+    var y=(H-h)*.26;
+    if(key==='surface'){
+      // Anchor the painted waterline to the same horizon used by arriving spirits.
+      var line=.504;
+      scale=Math.max(scale,horizon/(image.height*line),(H-horizon)/(image.height*(1-line)));
+      w=image.width*scale;h=image.height*scale;y=horizon-h*line;
+    }else if(depth){
+      w=W*(1.05+depth*.12);h=H*(1.05+depth*.1);
+      if(W/H<.81&&key!=='far'){
+        h=H*.78;
+        w=Math.max(w,h*image.width/image.height*.61);
+      }
+      y=H-h+H*.015;
+    }
     var dx=-(P4.camera.x-P4.startCamera.x)*u*depth;
-    var dy=(P4.startCamera.y-P4.camera.y)*u*depth;
-    ctx.save();ctx.globalAlpha=opacity;ctx.drawImage(image,(W-w)/2+dx,(H-h)/2+dy,w,h);ctx.restore();
+    var dy=(P4.startCamera.y-P4.camera.y)*u*depth*(key==='far'?1.1:2.05);
+    ctx.save();ctx.globalAlpha=opacity;ctx.drawImage(image,(W-w)/2+dx,y+dy,w,h);ctx.restore();
   }
   function drawAscensionEnvironment() {
     if(scene!==SCENE.ASCEND||!P4Art.ready)return;
     drawAscensionPlate('base',1,0);
-    drawAscensionPlate('far',.42*(1-P4.ascent*.35)*(1-P4.surface),.16);
-    drawAscensionPlate('mid',.82*(1-P4.ascent*.7)*(1-P4.surface),.52);
-    drawAscensionPlate('front',.58*(1-P4.ascent*.95)*(1-P4.surface),1);
+    var wash=ctx.createLinearGradient(0,0,0,H);
+    wash.addColorStop(0,'rgba(76,115,173,.05)');
+    wash.addColorStop(.55,'rgba(45,95,151,.24)');
+    wash.addColorStop(1,'rgba(35,76,135,.46)');
+    ctx.fillStyle=wash;ctx.fillRect(0,0,W,H);
+    drawAscensionPlate('far',1-P4.ascent*.72,.22);
+    drawAscensionPlate('mid',1-P4.ascent*.44,.57);
+    drawAscensionPlate('front',1-P4.ascent,.87);
     drawAscensionPlate('surface',P4.surface,0);
     if(ascensionBackdrop){
       ctx.save();ctx.globalAlpha=1-easeInOutCubic(P4.blend);
-      // 环境轻轻向下退开，光群仍独立游动。
       var zoom=1+P4.blend*.06;
-      ctx.drawImage(ascensionBackdrop,W*(1-zoom)/2,0,W*zoom,H*zoom);ctx.restore();
+      ctx.drawImage(ascensionBackdrop,W*(1-zoom)/2,P4.blend*H*.032,W*zoom,H*zoom);ctx.restore();
     }
+  }
+  function drawAscensionReflections(p,fade) {
+    var surface=p.drawingContext,y=ascensionHorizon(),u=p2Unit();
+    surface.save();
+    P4.packets.forEach(function(packet,index){
+      if(packet.arrivedAt===null)return;
+      var profile=P4_WAVES[index],x=W*profile.landing,age=P4.clock-packet.arrivedAt;
+      var awake=clamp(age/.55,0,1),pulse=Math.sin(Math.min(1,age/1.4)*Math.PI);
+      var span=(.058+index*.012)*W*(.82+awake*.18);
+      var tint=packet.warm?mixRgb(profile.color,[255,221,166],.54):profile.color;
+      if(!awake)return;
+      surface.save();surface.translate(x,y+6*u);surface.scale(span,Math.max(8,(15+index*4)*u));
+      var reflection=surface.createRadialGradient(0,0,0,0,0,1);
+      reflection.addColorStop(0,rgbaStr(tint,.71));
+      reflection.addColorStop(.28,rgbaStr(tint,.44));
+      reflection.addColorStop(1,rgbaStr(tint,0));
+      surface.fillStyle=reflection;surface.globalAlpha=fade*awake*(.68+.32*pulse);
+      surface.fillRect(-1,-1,2,2);surface.restore();
+      for(var i=0;i<17;i++){
+        var sway=Math.sin(i*13.37+index),drift=.46+.20*Math.sin(i*2.13+P4.clock);
+        var dotX=x+sway*span*drift,dotY=y+u*(3+i%5*(2.35+Math.sin(P4.clock+i)));
+        surface.fillStyle=rgbaStr(tint,1);
+        surface.globalAlpha=awake*fade*(.28+.45*(.5+.5*Math.sin(P4.clock*3+i)));
+        surface.beginPath();surface.arc(dotX,dotY,(i%4===0?2.1:1.15)*Math.max(.55,u),0,Math.PI*2);surface.fill();
+      }
+    });
+    surface.restore();
   }
   function drawAscensionEffects() {
     if(scene!==SCENE.ASCEND||!bloomP5)return;
@@ -2920,80 +3033,48 @@
     if(!bloomFx||bloomFx.width!==fw||bloomFx.height!==fh){
       if(bloomFx)bloomFx.remove();bloomFx=bloomP5.createGraphics(fw,fh);bloomFx.pixelDensity(1);
     }
-    var p=bloomFx,u=p2Unit(),fade=easeInOutCubic(P4.blend)*(1-P4.surface*.85);
-    var center=ascensionScreen(P4.nest.x,P4.nest.y);
+    var p=bloomFx,u=p2Unit(),fade=easeInOutCubic(P4.blend);
+    var center=ascensionScreen(P4.nest.x,P4.nest.y),tide=ascensionTide();
     p.clear();p.push();p.scale(scale);p.blendMode(bloomP5.ADD);
-    if(P4.beat<=2){
-      drawBloomAura(p,center.x,center.y,(40+P4.charge*30)*u,[151,224,228],45*fade);
-      p.noFill();p.strokeWeight(Math.max(.65,u));
-      for(var k=0;k<3;k++){
-        var radius=(90+k*16+P4.charge*28)*u;
-        p.stroke(174,222,229,(18+P4.charge*22)*fade);p.beginShape();
-        for(var j=0;j<=52;j++){
-          var angle=j/52*Math.PI*2+P4.clock*(.2+P4.charge*.55)+k*2;
-          var rr=radius*(1+Math.sin(angle*3+P4.clock)*.035);
-          p.vertex(center.x+Math.cos(angle)*rr,center.y+Math.sin(angle)*rr*.33);
-        }p.endShape();
+    var water=p.drawingContext,time=P4.clock,vertical=clamp(P4.blend*1.6,0,1);
+    water.save();water.fillStyle='#e8fbff';
+    P4.motes.forEach(function(mote,i){
+      var travel=(mote.y+time*mote.rate*(1+P4.ascent*.35))%1;
+      var xFlow=(mote.x+time*.038)%1;
+      var x=lerp(xFlow,mote.x,vertical)*W+Math.sin(travel*6.3+time*.8+mote.phase)*(16+tide*24)*u;
+      var y=H*(1-travel)+Math.sin(mote.phase+time*.73)*19*u;
+      var edge=clamp(Math.min(travel,1-travel)*8,0,1);
+      water.globalAlpha=mote.alpha*edge*(.28+.72*fade)*(1-P4.surface*.53);
+      water.beginPath();water.arc(x,y,Math.max(.53,mote.size*u),0,Math.PI*2);water.fill();
+      if(P4.beat<=2&&P4.waves<4&&P4.armed&&i<75){
+        var travelUp=(mote.y+time*(.24+.24*tide))%1;
+        var gatherX=center.x+(mote.x-.5)*(100+tide*36)*u*(1-travelUp*.56)+Math.sin(mote.phase+time*2)*11*u;
+        var gatherY=center.y+(35-travelUp*(68+tide*106))*u;
+        water.globalAlpha=fade*mote.alpha*Math.sin(travelUp*Math.PI)*(.62+.38*tide);
+        water.beginPath();water.arc(gatherX,gatherY,Math.max(.64,mote.size*u*1.07),0,Math.PI*2);water.fill();
       }
-      if(P4.beat===1){
-        p.stroke(255,243,214,120*fade);p.strokeWeight(Math.max(1,1.5*u));p.beginShape();
-        for(var j=0;j<=40;j++){
-          var angle=-Math.PI/2+j/40*Math.PI*2*P4.charge;
-          p.vertex(center.x+Math.cos(angle)*48*u,center.y+Math.sin(angle)*48*u);
-        }p.endShape();
-      }
-    }
-    // p5 的连续曲线为每一波建立竖向光河；真实光灵沿河游动并留下原有拖尾。
-    if(P4.waves>0&&P4.beat<4){
-      var amount=Math.min(1,P4.ascent*2+.15),top=-H*.12;
-      for(var k=0;k<Math.min(4,P4.waves);k++){
-        var color=P3_PALETTE[k],spread=Math.min(110,W*.16);
-        for(var ribbon=0;ribbon<3;ribbon++){
-          p.noFill();p.stroke(color[0],color[1],color[2],(ribbon===1?32:13)*fade*amount);
-          p.strokeWeight(Math.max(.65,u*(ribbon===1?1.8:.8)));p.beginShape();
-          for(var j=0;j<=60;j++){
-            var t=j/60,y=lerp(center.y,top,t),envelope=Math.sin(t*Math.PI);
-            var x=W/2+Math.sin(t*5.5-P4.clock*.65+k*1.7+ribbon*.2)*spread*(.25+envelope*.55);
-            p.vertex(x,y);
-          }p.endShape();
-        }
-      }
-    }
-    P4.rings.forEach(function(r){
-      var q=ascensionScreen(r.x,r.y),t=r.age/2.8,color=r.color;
-      p.noFill();p.stroke(color[0],color[1],color[2],65*(1-t)*fade);p.strokeWeight(Math.max(.7,u));
-      p.ellipse(q.x,q.y,(45+easeOutCubic(t)*180)*u,(20+easeOutCubic(t)*65)*u);
     });
+    water.restore();
+    drawAscensionReflections(p,fade);
     if(P4.beat===3){
-      var q=ascensionScreen(900,P4.camera.y-80),t=clamp(P4.finalHold/2,0,1);
-      drawBloomAura(p,q.x,q.y,(30+t*55)*u,[255,248,231],(30+t*60)*fade);
-      p.noFill();p.stroke(255,248,231,100*fade);p.strokeWeight(Math.max(.8,u));p.beginShape();
-      for(var j=0;j<=48;j++){
-        var a=-Math.PI/2+j/48*Math.PI*2*t;
-        p.vertex(q.x+Math.cos(a)*50*u,q.y+Math.sin(a)*50*u);
-      }p.endShape();
+      var t=clamp(P4.finalHold/P4_PALM_HOLD,0,1),x=W/2,y=ascensionHorizon()-19*u;
+      drawBloomAura(p,x,y,(15+t*48)*u,[255,226,177],(38+t*80)*fade);
+      p.noStroke();p.fill(255,233,191,110*fade);
+      for(var i=0;i<Math.floor(t*16);i++){
+        var angle=-Math.PI/2+i/16*Math.PI*2;
+        p.circle(x+Math.cos(angle)*32*u,y+Math.sin(angle)*24*u,3.7*u);
+      }
     }
-    if(P4.beat===4){
+    if(P4.beat===4&&P4.beatClock<3){
       var age=P4.beatClock,burst=Math.sin(clamp(age/3,0,1)*Math.PI);
-      if(age<3){
-        p.noFill();p.stroke(255,248,231,100*burst);p.strokeWeight(Math.max(.7,u));
-        p.ellipse(W/2,H*.42,(50+age*260)*u,(50+age*300)*u);
-      }
-      if(age>4.2){
-        var glow=clamp((age-4.2)/2,0,1),last=null;
-        // 五个节点对应本局的唤醒、礁缝、掠影、繁衍、回归。
-        for(var i=0;i<5;i++){
-          var x=W*(.25+i*.125),y=H*.84+Math.sin(i*1.2)*12*u;
-          if(last){p.stroke(195,234,230,30*glow);p.strokeWeight(Math.max(.6,u));p.line(last.x,last.y,x,y);}
-          drawBloomAura(p,x,y,9*u,[235,248,232],70*glow);last={x:x,y:y};
-        }
-      }
+      p.noFill();p.stroke(255,240,207,94*burst);p.strokeWeight(Math.max(.7,u));
+      p.ellipse(W/2,ascensionHorizon(),(44+age*440)*u,(10+age*33)*u);
     }
     p.pop();ctx.save();ctx.drawImage(bloomFx.canvas,0,0,W,H);ctx.restore();
   }
   function drawAscensionFinalOverlay() {
     if(scene!==SCENE.ASCEND||P4.beat!==4)return;
-    var age=P4.beatClock,flash=Math.pow(Math.sin(clamp(age/2.8,0,1)*Math.PI),2)*.78;
+    var age=P4.beatClock,flash=Math.pow(Math.sin(clamp(age/2.2,0,1)*Math.PI),2)*.21;
     if(flash>.001){ctx.save();ctx.fillStyle=rgbaStr([255,248,231],flash);ctx.fillRect(0,0,W,H);ctx.restore();}
     if(age>25){
       var fade=easeInOutCubic(clamp((age-25)/3,0,1));
@@ -3010,7 +3091,7 @@
     ascentMic.status='off';ascentMic.noise=.003;ascentMic.level=0;
     ascentMic.lastClap=-10;ascentMic.calibratedUntil=0;ascentMic.lastSampleAt=-10;ascentMic.feedbackUntil=0;
     document.getElementById('mic-feedback').hidden=true;
-    var button=document.getElementById('ascension-mic');button.textContent='启用拍手终闪';button.setAttribute('aria-pressed','false');
+    var button=document.getElementById('ascension-mic');button.textContent='启用拍手';button.setAttribute('aria-pressed','false');
   }
   async function enableAscensionMic() {
     if(scene!==SCENE.ASCEND||P4.beat===4||ascentMic.status==='loading')return;
@@ -3025,7 +3106,7 @@
     var token=++ascentMic.token,button=document.getElementById('ascension-mic');
     ascentMic.status='loading';button.textContent='正在启用拍手…';
     button.hidden=true;document.getElementById('mic-feedback').hidden=false;
-    document.getElementById('mic-feedback').textContent='正在自动启用麦克风，请允许浏览器的麦克风权限';
+    document.getElementById('mic-feedback').textContent='请允许麦克风权限，启用拍手点亮';
     var audioContext=null,stream=null;
     try{
       var AC=window.AudioContext||window.webkitAudioContext;
@@ -3065,8 +3146,8 @@
       // 上一段较响的声音结束后，使用拍手前的实际底噪判断弱拍手。
       var floor=Math.max(.0012,Math.min(state.noise,previousRms*1.3));
       peak=Math.max(peak,localPeak);levels.push(rms);
-      if(i>0&&localPeak>=Math.max(.014,floor*4.2)&&localPeak>=rms*1.85&&
-         rms>=Math.max(.003,floor*1.8,previousRms*1.75+.0008)&&edge>=rms*.34)impulse=true;
+      if(i>0&&localPeak>=Math.max(.011,floor*4.1)&&localPeak>=rms*1.78&&
+         rms>=Math.max(.0027,floor*1.8,previousRms*1.7+.0007)&&edge>=rms*.36)impulse=true;
       previousRms=rms;
     }
     levels.sort(function(a,b){return a-b;});
@@ -3090,8 +3171,8 @@
     ascentMic.analyser.getFloatTimeDomainData(ascentMic.samples);
     if(detectClapTransient(ascentMic.samples,ascentMic,now)){
       ascentMic.feedbackUntil=now+1.5;
+      P4.clapAge=0;
       if(P4.beat<=2){
-        P4.clapAge=0;
         spirits.forEach(function(s){
           if(s.ascended)return;
           var angle=Math.atan2((s.wy-P4.nest.y)/.24,s.wx-P4.nest.x);
@@ -3103,7 +3184,7 @@
     }
     if(now<ascentMic.calibratedUntil)feedback.textContent='正在适应环境声，请稍等片刻';
     else if(now<ascentMic.feedbackUntil)feedback.textContent=P4.beat===3?'已识别拍手，正在点亮海面':'已识别拍手 · 完成四波升腾后可触发终闪';
-    else feedback.textContent='音量 '+Math.round(Math.min(1,ascentMic.level)*100)+'% · '+(P4.beat===3?'拍手或举手均可完成':P4.waves<4?'麦克风已就绪，继续送光':'等待最后一波抵达海面');
+    else feedback.textContent=P4.beat===3?'拍手已启用 · 拍一下点亮海面':'拍手已启用 · 光灵抵达后可点亮海面';
   }
 
   function updatePhase1(dt, nowS) {
@@ -3737,9 +3818,11 @@
 
     // 拖尾层合成回主画布（黑底加色：只叠加光，不改变底色与环境）
     ctx = ctx0;
+    ctx.save();
     ctx.globalCompositeOperation = "lighter";
+    if(scene===SCENE.ASCEND)ctx.globalAlpha=.73;
     ctx.drawImage(trailCv, 0, 0, trailCv.width, trailCv.height, 0, 0, W, H);
-    ctx.globalCompositeOperation = "source-over";
+    ctx.restore();
 
     // 角落极简手势图标（节拍 2 教学提示；阶段二掠食者捏合教学）
     drawPredatorWarning();
@@ -3846,6 +3929,12 @@
     this.setAttribute("aria-pressed",String(bloomAudioEnabled));
   });
   document.getElementById('ascension-mic').addEventListener('click',enableAscensionMic);
+  ascensionContinue.addEventListener('click',function(){
+    if(scene!==SCENE.ASCEND)return;
+    prepareBloomAudio();
+    if(P4.beat===3)finishAscension('button');
+    else launchAscensionWave();
+  });
   document.getElementById('ending-replay').addEventListener('click',resetAll);
   window.addEventListener('pagehide',stopAscensionMic);
   window.__abyss = {
@@ -3898,7 +3987,8 @@
       fusion:P3.fusion&&{style:P3.fusion.style,age:P3.fusion.age},
       hatch:P3.hatch&&{steps:P3.hatch.steps,opened:P3.hatch.nextSeed}};},
     bloomBodies: function(){return spirits.map(function(s){return {x:s.wx,y:s.wy};});},
-    p4:function(){return {beat:P4.beat,blend:P4.blend,charge:P4.charge,waves:P4.waves,
+    p4:function(){return {beat:P4.beat,blend:P4.blend,charge:P4.charge,waves:P4.waves,arrived:P4.arrived,
+      boosted:P4.packets.map(function(packet){return packet.boosted;}),
       armed:P4.armed,ascent:P4.ascent,finalHold:P4.finalHold,surface:P4.surface,
       count:spirits.length,departed:spirits.filter(function(s){return s.ascended;}).length,
       waiting:spirits.filter(function(s){return s.ascendWave==null;}).length,

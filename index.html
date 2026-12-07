@@ -20,8 +20,12 @@
     <button id="journey-retry" type="button">重试加载</button>
   </aside>
   <button class="bloom-sound" id="bloom-sound" type="button" hidden aria-pressed="true">旅程声音：开</button>
-  <button class="ascension-mic" id="ascension-mic" type="button" hidden aria-pressed="false">启用拍手终闪</button>
+  <button class="ascension-mic" id="ascension-mic" type="button" hidden aria-pressed="false">启用拍手</button>
   <output class="mic-feedback" id="mic-feedback" hidden>正在准备拍手检测…</output>
+  <div class="ascension-action" id="ascension-action" hidden>
+    <progress id="ascension-hold" max="1" value="0" aria-label="举掌点亮进度" hidden></progress>
+    <button id="ascension-continue" type="button">送出微光</button>
+  </div>
 
   <section class="journey-ending" id="journey-ending" hidden aria-labelledby="ending-title">
     <div class="ending-card">
