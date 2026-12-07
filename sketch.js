@@ -340,7 +340,8 @@
     var master = ember.alpha;
     if (master < 0.01) return;   // 尚未淡入（此时火星/环/迸发不存在）
 
-    var baseR = Math.min(W, H) * 0.011;
+    var ascensionBlend = scene === SCENE.ASCEND ? easeInOutCubic(P4.blend) : 0;
+    var baseR = Math.min(W, H) * 0.011 * lerp(1, 0.86, ascensionBlend);
     var coreR = baseR * (0.85 + 0.35 * b) * ember.alpha * ember.scale;
     var haloR = coreR * (6 + 5 * b);
 
@@ -354,7 +355,8 @@
       var pr = Math.min(W, H) * (pinching ? 0.026 : 0.042) * br;
       var col = pinching ? [255,226,170] : [255,240,208];
       var pa = master * (pinching ? 0.42 : 0.28);
-      drawSoftEmberGlow(ctx,pos.x,pos.y,pr*2.2,col,pa);
+      drawSoftEmberGlow(ctx,pos.x,pos.y,pr*2.2*lerp(1,.83,ascensionBlend),col,
+        pa*lerp(1,.91,ascensionBlend));
     } else if (haloR > 0.5) {
       // 外层暖光晕（仪式 / 点亮演出）
       var g = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, haloR);
