@@ -144,6 +144,7 @@
       savedTrail.getContext("2d").drawImage(trailCv, 0, 0);
     }
     W = Math.max(1, window.innerWidth); H = Math.max(1, window.innerHeight);
+    if(scene===SCENE.BLOOM)P3.exitFrameReady=false;
     dpr = Math.min(window.devicePixelRatio || 1, Math.min(W, H) < 600 ? 1.5 : 2);
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     ctx0.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -239,7 +240,7 @@
     if(scene===SCENE.ASCEND){
       var ep=ascensionScreen(P4.leader.x,P4.leader.y);
       ember.x=ep.x;ember.y=ep.y;ember.speed=0;
-      ember.scale+=(.36-ember.scale)*(1-Math.exp(-dt*2));
+      ember.scale+=(.45-ember.scale)*Math.min(dt,1);
       ember.alpha=P4.beat===4?1-clamp(P4.beatClock/3,0,1):1;return;
     }
     if (scene === SCENE.BLOOM) {
@@ -353,8 +354,7 @@
       var pr = Math.min(W, H) * (pinching ? 0.026 : 0.042) * br;
       var col = pinching ? [255,226,170] : [255,240,208];
       var pa = master * (pinching ? 0.42 : 0.28);
-      drawSoftEmberGlow(ctx,pos.x,pos.y,pr*(scene===SCENE.ASCEND?1.45:2.2),col,
-        pa*(scene===SCENE.ASCEND?.46:1));
+      drawSoftEmberGlow(ctx,pos.x,pos.y,pr*2.2,col,pa);
     } else if (haloR > 0.5) {
       // 外层暖光晕（仪式 / 点亮演出）
       var g = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, haloR);
@@ -475,7 +475,7 @@
     var wake = clamp(s.bornT / 0.9, 0, 1);                       // 唤醒淡入
     var pop = 1 + Math.sin(wake * Math.PI) * 0.45 * (wake < 1 ? 1 : 0); // 唤醒亮度脉冲
     var lit = clamp((0.55 + 0.45 * breathe) * s.bright * wake + s.flash, 0, 2.4) * s.shadowDim;
-    if(scene===SCENE.ASCEND)lit*=s.ascendAlpha==null?1:s.ascendAlpha;
+    if(scene===SCENE.ASCEND)lit*=(s.ascendAlpha==null?1:s.ascendAlpha)*lerp(1,.8,easeInOutCubic(P4.blend));
 
     var speed = Math.hypot(s.vx, s.vy);
     var formT = morphT;                                          // 形态渐变 0 幼体 → 1 成体
@@ -1792,7 +1792,8 @@
       splitAnchor:null,splitHold:0,dualHold:0,splitMode:'single',inputMissingFor:0,
       merging:false,mergeStyle:'gentle',fusion:null,prevSpacing:null,wasCentered:false,
       pulse:0,hatch:null,startCount:0,hatchedCount:0,
-      complete:false,completion:0,births:[],birthTimer:0,chargeTime:0,eatCooldown:0,bonusHatched:0,
+      complete:false,completion:0,exitFrame:null,exitFrameReady:false,
+      births:[],birthTimer:0,chargeTime:0,eatCooldown:0,bonusHatched:0,
       seeds:[{mature:false,progress:0,pulse:0,age:0},{mature:false,progress:0,pulse:0,age:0},{mature:false,progress:0,pulse:0,age:0}]};
     bloomMix=0;bloomBackdrop=null;bloomExitRocks=null;
     var sound=document.getElementById('bloom-sound');if(sound)sound.hidden=true;
@@ -2316,6 +2317,7 @@
     }
   }
   function updatePhase3(dt) {
+    if(P3.exitFrameReady){enterAscension();return;}
     P3.clock+=dt;P3.beatClock+=dt;bloomMix=clamp(bloomMix+dt/5.5,0,1);
     if(bloomMix===1)bloomBackdrop=null;
     if(bloomExitRocks){
@@ -2333,6 +2335,7 @@
     }
     P3.vortex=Math.max(0,P3.vortex-dt*.25);
     if(P3.beat===4){
+      if(P4Art.ready&&!P3.exitFrame)prepareAscensionBackdrop();
       P3.leader.x+=(900-P3.leader.x)*(1-Math.exp(-dt*.6));
       P3.leader.y+=(560+bloomBounds().y*.62-P3.leader.y)*(1-Math.exp(-dt*.6));
       P3.completion=Math.min(1,P3.completion+dt/BLOOM_EXIT_SECONDS);
@@ -2371,7 +2374,7 @@
     updateBloomHud(active);
     if(P3.beat>=2&&!P4Art.ready&&!P4Art.loading&&!P4Art.error)initPhase4Art();
     if(P3.beat===4&&P3.completion>=1){
-      if(P4Art.ready&&bloomP5){enterAscension();return;}
+      if(P4Art.ready&&bloomP5)return;
       herdCue.textContent=P4Art.error?'海面尚未展开，光群会在此等候':'前方的海水正在变亮，微光正在准备上升…';
       if(P4Art.error){
         document.getElementById('journey-message').textContent='终章素材未能加载，光群和繁衍进度已保留。';
@@ -2407,6 +2410,24 @@
   }
 
 
+  function prepareAscensionBackdrop() {
+    if(!P3.exitFrame)P3.exitFrame=document.createElement('canvas');
+    var frame=P3.exitFrame,scale=Math.min(1,1600/Math.max(W,H));
+    var width=Math.max(1,Math.round(W*scale)),height=Math.max(1,Math.round(H*scale));
+    if(frame.width!==width||frame.height!==height){frame.width=width;frame.height=height;}
+    return frame;
+  }
+  function drawBloomFrame() {
+    if(scene!==SCENE.BLOOM)return;
+    if(P3.completion<1||!P4Art.ready||!bloomP5){drawBloomEnvironment();return;}
+    // 最后一帧的环境直接进入交叠淡出，切换时沿用正在游动的光群与拖尾。
+    var frame=prepareAscensionBackdrop(),previous=ctx;
+    ctx=frame.getContext('2d');
+    ctx.setTransform(frame.width/W,0,0,frame.height/H,0,0);
+    try{drawBloomEnvironment();}finally{ctx=previous;}
+    ctx.drawImage(frame,0,0,W,H);
+    P3.exitFrameReady=true;
+  }
   function drawBloomEnvironment() {
     if(scene!==SCENE.BLOOM)return;
     var t=easeInOutCubic(bloomMix),u=p2Unit(),portrait=W/H<.8;
@@ -2708,12 +2729,9 @@
     if(beat===3){P4.lastHigh=-10;P4.pendingClapUntil=0;}
   }
   function enterAscension() {
-    if(scene!==SCENE.BLOOM||!P4Art.ready||!bloomP5)return;
-    // 只捕获环境。光群继续使用原有对象与离屏拖尾，不复制静止的光灵。
-    var old=document.createElement('canvas');old.width=canvas.width;old.height=canvas.height;
-    var previous=ctx;ctx=old.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);
-    ctx.fillStyle='#081826';ctx.fillRect(0,0,W,H);drawBloomEnvironment();ctx=previous;
-    resetPhase4();ascensionBackdrop=old;
+    if(scene!==SCENE.BLOOM||!P4Art.ready||!bloomP5||!P3.exitFrameReady)return;
+    resetPhase4();ascensionBackdrop=P3.exitFrame;
+    P3.exitFrame=null;P3.exitFrameReady=false;
     P4.camera={x:P3.camera.x,y:P3.camera.y};P4.startCamera={x:P3.camera.x,y:P3.camera.y};
     P4.nest={x:P3.leader.x,y:P3.leader.y};P4.startNest={x:P3.leader.x,y:P3.leader.y};
     P4.leader={x:P3.leader.x,y:P3.leader.y};
@@ -2733,7 +2751,8 @@
     document.getElementById('bloom-sound').textContent=bloomAudioEnabled?'旅程声音：开':'旅程声音：关';
     setAscensionBeat(1);
     updateAscensionHud(false);
-    enableAscensionMic();
+    var entry=P4;
+    setTimeout(function(){if(scene===SCENE.ASCEND&&P4===entry)enableAscensionMic();},0);
   }
   function ascensionPalmDistance(track,palm) {
     return Math.hypot((track.x-palm.x)*2,track.y-palm.y);
@@ -2999,6 +3018,7 @@
   }
   function drawAscensionEnvironment() {
     if(scene!==SCENE.ASCEND||!P4Art.ready)return;
+    if(ascensionBackdrop&&P4.blend===0){ctx.drawImage(ascensionBackdrop,0,0,W,H);return;}
     drawAscensionPlate('base',1,0);
     var wash=ctx.createLinearGradient(0,0,0,H);
     wash.addColorStop(0,'rgba(76,115,173,.05)');
@@ -3010,9 +3030,9 @@
     drawAscensionPlate('front',1-P4.ascent,.87);
     drawAscensionPlate('surface',P4.surface,0);
     if(ascensionBackdrop){
-      ctx.save();ctx.globalAlpha=1-easeInOutCubic(P4.blend);
-      var zoom=1+P4.blend*.06;
-      ctx.drawImage(ascensionBackdrop,W*(1-zoom)/2,P4.blend*H*.032,W*zoom,H*zoom);ctx.restore();
+      var blend=easeInOutCubic(P4.blend),zoom=1+blend*.05;
+      ctx.save();ctx.globalAlpha=1-blend;
+      ctx.drawImage(ascensionBackdrop,W*(1-zoom)/2,H*(1-zoom)*.25,W*zoom,H*zoom);ctx.restore();
     }
   }
   function updateAscensionInk(now) {
@@ -3026,7 +3046,9 @@
         ascensionInkSample=sample.getContext('2d',{willReadFrequently:true});
       }
       try{
-        ascensionInkSample.drawImage(canvas,0,0,columns,rows);
+        var previous=ctx;
+        ctx=ascensionInkSample;ctx.setTransform(columns/W,0,0,rows/H,0,0);
+        try{drawAscensionEnvironment();}finally{ctx=previous;}
         pixels=ascensionInkSample.getImageData(0,0,columns,rows).data;
       }catch(_){ascensionInkReadBlocked=true;}
     }
@@ -3103,7 +3125,7 @@
       var x=lerp(xFlow,mote.x,vertical)*W+Math.sin(travel*6.3+time*.8+mote.phase)*(16+tide*24)*u;
       var y=H*(1-travel)+Math.sin(mote.phase+time*.73)*19*u;
       var edge=clamp(Math.min(travel,1-travel)*8,0,1);
-      water.globalAlpha=mote.alpha*edge*(.28+.72*fade)*(1-P4.surface*.53);
+      water.globalAlpha=mote.alpha*edge*fade*(1-P4.surface*.53);
       water.beginPath();water.arc(x,y,Math.max(.53,mote.size*u),0,Math.PI*2);water.fill();
       if(P4.beat<=2&&P4.waves<4&&P4.armed&&i<75){
         var travelUp=(mote.y+time*(.24+.24*tide))%1;
@@ -3807,7 +3829,7 @@
       if (Math.abs(shift.x) + Math.abs(shift.y) > .01) {
         tctx.drawImage(trailCv, 0, 0, trailCv.width, trailCv.height, shift.x, shift.y, W, H);
       }
-      tctx.fillStyle = scene===SCENE.ASCEND?'rgba(0,0,0,.11)':"rgba(0, 0, 0, 0.14)";
+      tctx.fillStyle = "rgba(0, 0, 0, 0.14)";
       tctx.fillRect(0, 0, W, H);
       if (resonanceFlash <= .01) limitTrailHistory(nowS);
     } else {
@@ -3831,7 +3853,7 @@
     // 远景礁石海沟剪影（最底层视差，方案 5.5）
     drawPhase1Environment(dt);
     drawFarReefs();
-    drawBloomEnvironment();
+    drawBloomFrame();
     drawAscensionEnvironment();
     if(scene===SCENE.ASCEND)updateAscensionInk(now);
 
@@ -3913,7 +3935,6 @@
     ctx = ctx0;
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    if(scene===SCENE.ASCEND)ctx.globalAlpha=.73;
     ctx.drawImage(trailCv, 0, 0, trailCv.width, trailCv.height, 0, 0, W, H);
     ctx.restore();
 
