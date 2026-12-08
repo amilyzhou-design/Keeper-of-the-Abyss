@@ -557,6 +557,8 @@
   ];
   var P1_TOTAL=1+P1_SITES.reduce(function(total,site){return total+site.count;},0);
   var P1_RESONANCE_SECONDS=3.25;
+  var P1_WAKE_RADIUS=.11;
+  var P1_APPROACH_SPEED=.25;
 
   function resetPhase1() {
     P1={beat:0,beatClock:0,sites:[],siteIndex:0,pointer:null,scatterCd:0};
@@ -585,6 +587,7 @@
     s.wanderPh += dt * (.55 + .58 * s.breatheSpd);
     var unit=Math.min(W,H), radius=unit*.155*s.orbitR;
     var a=s.wanderPh, b=s.orbitA, c=s.breathePh;
+    if(s.phase1Approaching&&Math.hypot(s.x-tp.x,s.y-tp.y)<unit*.12)s.phase1Approaching=false;
     var together=easeInOutCubic(clamp(s.bornT/1.25,0,1));
     var gx=tp.x+together*radius*(.8*Math.sin(a+b)+.42*Math.sin(a*1.63+c));
     var gy=tp.y+together*radius*(.66*Math.cos(a*.83+c)+.33*Math.sin(a*1.44+b));
@@ -607,7 +610,14 @@
       }
     }
 
-    var maxV=s.fleeT>0?420:clamp(unit*lerp(.54,.35,together),115,420),follow=1-Math.exp(-dt*3.4);
+    var approaching=s.phase1Approaching&&s.fleeT<=0;
+    var maxV=s.fleeT>0?420:clamp(unit*.35,115,420);
+    var follow=1-Math.exp(-dt*(approaching?2.2:3.4));
+    if(approaching){
+      var speed=Math.hypot(desX,desY);
+      var scale=Math.min(1,unit*P1_APPROACH_SPEED/Math.max(speed,1));
+      desX*=scale;desY*=scale;
+    }
     s.fleeT=Math.max(0,s.fleeT-dt);
     s.vx=lerp(s.vx,clamp(desX,-maxV,maxV),follow);
     s.vy=lerp(s.vy,clamp(desY,-maxV,maxV),follow);
@@ -752,8 +762,7 @@
   }
 
   function phase1NearSite(tp,site) {
-    var reach=Math.min(W,H)*(P1.siteIndex===0?.151:.135);
-    return Math.hypot(tp.x-site.x*W,tp.y-site.y*H)<=reach;
+    return Math.hypot(tp.x-site.x*W,tp.y-site.y*H)<=Math.min(W,H)*P1_WAKE_RADIUS;
   }
   function scatterSpirits(tp) {
     if(P1.scatterCd>0)return;
@@ -771,8 +780,9 @@
     P1.scatterCd=Math.max(0,P1.scatterCd-dt);
     var gesture=hand.present?bloomGesture():P1.pointer?'Gather':'Neutral';
     if(gesture==='Disperse'){site.hold=0;scatterSpirits(tp);}
+    if(!phase1NearSite(tp,site)){site.hold=0;return;}
     if(!site.active){
-      if(gesture==='Gather'&&phase1NearSite(tp,site))site.hold+=dt;
+      if(gesture==='Gather')site.hold+=dt;
       else site.hold=Math.max(0,site.hold-dt*.72);
       if(site.hold<.28)return;
       site.active=true;bloomSound('pulse',P1.siteIndex);
@@ -783,7 +793,8 @@
       var seed=site.seeds[site.released++],unit=Math.min(W,H);
       var spirit=makeSpirit(site.sourceX*W+seed.x*unit,site.sourceY*H+seed.y*unit);
       var dx=tp.x-spirit.x,dy=tp.y-spirit.y,d=Math.hypot(dx,dy)||1;
-      spirit.vx=(dx/d)*unit*.21;spirit.vy=(dy/d)*unit*.21;
+      spirit.phase1Approaching=true;
+      spirit.vx=(dx/d)*unit*.13;spirit.vy=(dy/d)*unit*.13;
       spirits.push(spirit);
     }
     if(site.released===site.seeds.length){
@@ -800,7 +811,7 @@
     var cue='移动掌心，第一只光灵会跟过来';
     if(P1.beat===2){
       var site=P1.sites[P1.siteIndex];
-      if(site.active)cue='远处的光灵正循着火种游来';
+      if(site.active)cue=phase1NearSite(tp,site)?'远处的光灵正循着火种游来':'带火种回到微光旁，唤醒剩下的光灵';
       else if(phase1NearSite(tp,site))cue=hand.present?'张开手掌片刻，唤醒这团微光':'按住片刻，唤醒这团微光';
       else cue=['带着火种靠近左侧遗迹的微光','跟着微光游向稍高处','带着光群靠近右侧的微光'][P1.siteIndex];
     }else if(P1.beat===3){
@@ -812,24 +823,16 @@
     if(herdCue.textContent!==cue)herdCue.textContent=cue;
     if(herdProgress.textContent!==progress)herdProgress.textContent=progress;
   }
-  function drawPhase1Waypoints(now) {
+  function drawPhase1Waypoints() {
     if(scene!==SCENE.AWAKEN||P1.beat<2)return;
     var unit=Math.min(W,H);
     ctx.save();ctx.globalCompositeOperation='lighter';
-    P1.sites.forEach(function(site,i){
+    P1.sites.forEach(function(site){
       if(site.cue<.002)return;
       var hold=clamp(site.hold/.28,0,1);
       var x=site.x*W,y=site.y*H;
       var tint=mixRgb([61,175,207],[247,219,160],hold);
-      drawSoftEmberGlow(ctx,x,y,unit*(.073+.012*hold),tint,site.cue*(.16+.1*hold));
-      // 少量微尘从遗迹方向掠过唤醒区域，明暗渐变在越过边缘时归零。
-      for(var j=0;j<4;j++){
-        var t=(now*.52+j*.243+i*.18)%1,drift=Math.sin(t*Math.PI);
-        var px=lerp(site.sourceX*W,x,t)+Math.sin(t*4.7+j*3)*unit*.045*drift;
-        var py=lerp(site.sourceY*H,y,t)+Math.cos(t*3.5+j*2.2)*unit*.033*drift;
-        ctx.fillStyle=rgbaStr([154,225,242],site.cue*drift*(.48+.24*t));
-        ctx.beginPath();ctx.arc(px,py,Math.max(1,(.0019+.0012*t)*unit),0,Math.PI*2);ctx.fill();
-      }
+      drawSoftEmberGlow(ctx,x,y,unit*(.073+.012*hold),tint,site.cue*(.24+.10*hold));
     });
     ctx.restore();
   }
@@ -3806,7 +3809,7 @@
 
     // 礁石实体与掠食者阴影（环境层，主画布锐利绘制）
     drawShadow(nowS);  // 黑影在岩壁后、水道内掠过。
-    drawPhase1Waypoints(nowS);
+    drawPhase1Waypoints();
     drawReefs(nowS);
 
     drawBloomEffects(nowS);
