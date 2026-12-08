@@ -75,7 +75,7 @@
   var DIVE_DURATION = 3.4;            // 下潜过渡总时长（秒）
   var EMBER_FADEIN_AT = 2.1;          // 火种开始淡入的时刻
   var IGNITE_DURATION = 1.5;          // 点亮演出时长
-  var BEAT1_DELAY = 0.5;              // 点亮稍歇，第一只光灵登场
+  var BEAT1_DELAY = 0.85;             // 点亮演出后稍歇，第一只光灵登场
 
   var W = 0, H = 0, dpr = 1;
   var particles = [];
@@ -572,12 +572,15 @@
     var approach=state.name==='approach';
     var tx=tp.x-unit*(approach?.068:.082)+Math.sin(state.age*1.55)*unit*.024;
     var ty=tp.y+Math.sin(state.age*2.4)*unit*.033;
-    var follow=1-Math.exp(-dt*(approach?5:3.6));
-    s.vx=lerp(s.vx,clamp((tx-s.x)*3,-unit*.45,unit*.45),follow);
-    s.vy=lerp(s.vy,clamp((ty-s.y)*3,-unit*.40,unit*.40),follow);
+    var dx=tx-s.x,dy=ty-s.y,distance=Math.hypot(dx,dy);
+    var speed=Math.min(distance*(approach?1.85:2.2),clamp(unit*.19,60,185));
+    if(approach)speed*=.86+.14*Math.cos(state.age*4.5);
+    var follow=1-Math.exp(-dt*(approach?3.1:3.6)),scale=speed/Math.max(1,distance);
+    s.vx=lerp(s.vx,dx*scale,follow);
+    s.vy=lerp(s.vy,dy*scale,follow);
     s.x+=s.vx*dt;s.y+=s.vy*dt;s.bornT+=dt;
     s.flash=Math.max(0,s.flash-dt*1.25);
-    if(approach&&(Math.hypot(s.x-tx,s.y-ty)<unit*.029||state.age>1.55)){
+    if(approach&&(Math.hypot(s.x-tx,s.y-ty)<unit*.035||state.age>2.6)){
       state.name='stay';s.flash=.35;startBeat2();
     }
   }
@@ -2195,7 +2198,6 @@
       P3.assistPalm.y=lerp(P3.assistPalm.y,y,follow);
     }else P3.assistPalm=null;
     var palm=P3.assistPalm;
-    var reserved=P3.caughtDust.reduce(function(total,mote){return total+mote.value;},0);
     // 水流光尘追加在末尾，优先于普通光尘使用本次吸收机会。
     for(var i=P3.dust.length-1;i>=0;i--){
       var d=P3.dust[i];
@@ -2216,8 +2218,7 @@
       }else{
         d.x+=(d.vx+Math.sin(P3.clock+d.phase)*5)*dt;d.y+=d.vy*dt;
       }
-      var available=BLOOM_DUST_LIMIT-P3.collected-reserved;
-      if(active&&d.edible&&d.opacity>.36&&available>0){
+      if(active&&d.edible&&d.opacity>.36){
         var reach=inCurrent?132:103;
         var nearest=Math.hypot(P3.leader.x-d.x,P3.leader.y-d.y);
         var eater=nearest<reach?{wx:P3.leader.x,wy:P3.leader.y}:null,flameTakes=true;
@@ -2231,11 +2232,10 @@
           var palmDistance=Math.hypot(palm.x-d.x,palm.y-d.y);
           if(palmDistance<(inCurrent?94:76)&&palmDistance<nearest){
             catchBloomDust(d,palm);
-            reserved+=d.value;
             caught=true;
           }
         }
-        if(!caught&&eater&&(!reserved||d.value<=available)){
+        if(!caught&&eater){
           var pull=g==='Gather'?3.5:2.2;
           d.x+=(eater.wx-d.x)*pull*dt;d.y+=(eater.wy-d.y)*pull*dt;
           var entry=flameTakes?(inCurrent?83:62):19;
@@ -2365,8 +2365,9 @@
   function updateBloomHud(active) {
     var cue='',progress='';
     if(P3.beat===1){
-      cue=P3.collected>=BLOOM_DUST_LIMIT?'蓄光已满，可以和光群一起随浪游动':
-        P3.assistPalm?'一手带火种，另一手接光尘 · 亮青色算两份':
+      cue=P3.assistPalm?
+        (P3.collected>=BLOOM_DUST_LIMIT?'蓄光已满，双手仍可随浪接光':'一手带火种，另一手接光尘 · 亮青色算两份'):
+        P3.collected>=BLOOM_DUST_LIMIT?'蓄光已满，还可以随浪接光':
         P3.current?'跟着浪花收集光尘，亮青色算两份':'带火种靠近浅蓝光尘，张开手掌可加快吸收';
       progress='蓄光 '+P3.collected+' / '+BLOOM_DUST_LIMIT+' · 余 '+Math.ceil(Math.max(0,BLOOM_CHARGE_SECONDS-P3.chargeTime))+' 秒';
     }else if(P3.beat===2){
@@ -2582,7 +2583,7 @@
     });
 
     var center=bloomScreen(P3.leader.x,P3.leader.y);
-    if(P3.assistPalm&&P3.collected<BLOOM_DUST_LIMIT){
+    if(P3.assistPalm){
       var palm=bloomScreen(P3.assistPalm.x,P3.assistPalm.y);
       var ready=1-P3.assistCooldown/BLOOM_ASSIST_INTERVAL;
       drawBloomAura(p,palm.x,palm.y,28*u,BLOOM_CHARGE_COLOR,fade*lerp(11,22,ready));
@@ -3411,7 +3412,7 @@
       // 优先 GPU，失败自动回退 CPU（老机器 / 无显卡环境）
       var options = {
         runningMode: "VIDEO",
-        numHands: 1              // 开场仪式单手即可；阶段三双手分群时再调 2
+        numHands: 1              // 开场仪式单手即可；阶段三入场后调为双手
       };
       try {
         hand.recognizer = await vision.GestureRecognizer.createFromOptions(fileset, Object.assign({
@@ -3446,6 +3447,11 @@
     });
   }
 
+  function handLandmarkCenter(lm) {
+    return {x:1-(lm[0].x+lm[5].x+lm[9].x+lm[13].x+lm[17].x)/5,
+      y:(lm[0].y+lm[5].y+lm[9].y+lm[13].y+lm[17].y)/5};
+  }
+
   // 每帧调用（内部节流）：把视频帧喂给识别器
   function detectHand(nowMs) {
     if (hand.status !== "ready") return;
@@ -3463,13 +3469,26 @@
     } catch (e) { return; }
 
     if (res.landmarks && res.landmarks.length > 0) {
-      var primary=0;
-      if((scene===SCENE.BLOOM||scene===SCENE.ASCEND) && res.landmarks.length>1 && hand.cursor.seen){
-        var distances=res.landmarks.map(function(lm){
-          var x=0,y=0;[0,5,9,13,17].forEach(function(i){x+=lm[i].x;y+=lm[i].y;});
-          return Math.hypot((1-x/5)*W-hand.cursor.x,y/5*H-hand.cursor.y);
+      var primary=0,nowS=nowMs/1000,charging=scene===SCENE.BLOOM&&P3.beat===1;
+      var dualScene=scene===SCENE.BLOOM||scene===SCENE.ASCEND;
+      var palms=dualScene?res.landmarks.map(handLandmarkCenter):[];
+      if(palms.length>1&&hand.cursor.seen){
+        var distances=palms.map(function(palm){
+          return Math.hypot(palm.x*W-hand.cursor.x,palm.y*H-hand.cursor.y);
         });
         if(distances[1]<distances[0])primary=1;
+      }
+      if(charging&&palms.length===1&&bloomSecondaryPalm()){
+        var x=palms[0].x*W,y=palms[0].y*H,second=hand.secondary;
+        var distance=Math.hypot(x-second.x,y-second.y);
+        if(distance<Math.min(W,H)*.15&&distance<Math.hypot(x-hand.cursor.x,y-hand.cursor.y)){
+          // 主手漏检一两帧时，保住火种位置；主手确实离开后才回到单手。
+          if(nowS-hand.lastSeenAt<.23){
+            second.x=x;second.y=y;second.at=nowS;
+            return;
+          }
+          hand.secondary=null;
+        }
       }
       if (res.gestures && res.gestures[primary] && res.gestures[primary][0]) {
         // 类别稳定滤波：连续 2 次一致才采纳，防止单帧跳变（方案 4.2 防抖）
@@ -3478,14 +3497,12 @@
         else { hand.catPending = cat; hand.catCount = 1; }
         if (hand.catCount >= 2) hand.category = cat;
       }
-      processLandmarks(res.landmarks[primary], nowMs / 1000);
-      hand.secondary=null;
-      if((scene===SCENE.BLOOM||scene===SCENE.ASCEND) && res.landmarks[1]){
-        var second=res.landmarks[1-primary],sx=0,sy=0;
-        [0,5,9,13,17].forEach(function(i){sx+=second[i].x;sy+=second[i].y;});
-        hand.secondary={x:(1-sx/5)*W,y:sy/5*H,at:hand.lastSeenAt,
-          size:Math.hypot(second[0].x-second[9].x,second[0].y-second[9].y)};
-      }
+      processLandmarks(res.landmarks[primary],nowS);
+      if(palms.length>1){
+        var landmarks=res.landmarks[1-primary],center=palms[1-primary];
+        hand.secondary={x:center.x*W,y:center.y*H,at:hand.lastSeenAt,
+          size:Math.hypot(landmarks[0].x-landmarks[9].x,landmarks[0].y-landmarks[9].y)};
+      }else if(!charging)hand.secondary=null;
     }
     // （手离开的清理由 tick 按真实时钟统一执行，真实/合成注入一致）
   }
@@ -3529,10 +3546,8 @@
     hand.poseGesture=pose;hand.poseAt=hand.lastSeenAt;
 
     // 掌心位置（镜像翻转），EMA 平滑
-    var px = (lm[0].x + lm[5].x + lm[9].x + lm[13].x + lm[17].x) / 5;
-    var py = (lm[0].y + lm[5].y + lm[9].y + lm[13].y + lm[17].y) / 5;
-    var tx = (1 - px) * W;
-    var ty = py * H;
+    var palm=handLandmarkCenter(lm);
+    var tx=palm.x*W,ty=palm.y*H;
     var c = hand.cursor;
     if (!c.seen) { c.x = tx; c.y = ty; c.seen = true; }
     var dx = tx - c.x, dy = ty - c.y;
@@ -3543,7 +3558,7 @@
 
     // 捏合距离比（尺度无关）
     var scale = Math.hypot(lm[0].x - lm[9].x, lm[0].y - lm[9].y) || 1e-6;
-    if(scene===SCENE.ASCEND)P4.palm={x:1-px,y:py,size:scale,at:hand.lastSeenAt};
+    if(scene===SCENE.ASCEND)P4.palm={x:palm.x,y:palm.y,size:scale,at:hand.lastSeenAt};
     var ratio = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) / scale;
     var p = hand.pinch;
     p.ratio = ratio;
@@ -3942,8 +3957,8 @@
     // 手势检测（内部节流 ~15fps）
     detectHand(now);
 
-    // 分群时适当容忍双手模式的检测间隔；其他场景仍使用原有宽限。
-    var lostAfter=(scene===SCENE.BLOOM&&P3.beat===2)||scene===SCENE.ASCEND ? .45 : HAND_LOST_AFTER;
+    // 采尘和分群均需兼容双手模式的检测间隔。
+    var lostAfter=(scene===SCENE.BLOOM&&P3.beat<=2)||scene===SCENE.ASCEND ? .45 : HAND_LOST_AFTER;
     if (hand.present && now / 1000 - hand.lastSeenAt > lostAfter) {
       hand.present = false;
       hand.pinch.active = false;
